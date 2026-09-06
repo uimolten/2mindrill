@@ -29,6 +29,17 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
   const [candidates, setCandidates] = useState<Player[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [slotCandidates, setSlotCandidates] = useState<Record<string, Player[]>>({});
+
+  // Reset slot candidates if draft state is cleared completely
+  useEffect(() => {
+    const hasAnyDrafted = Boolean(
+      draftState.qb || draftState.rb || draftState.wr1 || draftState.wr2 || draftState.te || draftState.defense
+    );
+    if (!hasAnyDrafted) {
+      setSlotCandidates({});
+    }
+  }, [draftState]);
 
   // Initialize boss defense if not already set
   useEffect(() => {
@@ -62,8 +73,16 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
 
   const handleRollSlot = async (slotKey: DraftSlotKey, position: Position) => {
     setActiveSlot(slotKey);
-    setLoading(true);
     setError(null);
+
+    // If candidates were already rolled for this slot in current draft, reuse them
+    if (slotCandidates[slotKey] && slotCandidates[slotKey].length > 0) {
+      setCandidates(slotCandidates[slotKey]);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
     try {
       const res = await fetch(`/api/draft-pool?position=${position}`);
       const data = await res.json();
@@ -72,6 +91,10 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
       setTimeout(() => {
         if (data.success) {
           setCandidates(data.candidates);
+          setSlotCandidates((prev) => ({
+            ...prev,
+            [slotKey]: data.candidates,
+          }));
         } else {
           setError('Failed to fetch draft pool choices.');
         }
@@ -118,8 +141,16 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
         });
         setActiveSlot(null);
         setCandidates([]);
+        setSlotCandidates({});
       }
     } catch (e) { }
+  };
+
+  const handleResetDraft = () => {
+    setSlotCandidates({});
+    setActiveSlot(null);
+    setCandidates([]);
+    onResetDraft();
   };
 
   const isDraftComplete = Boolean(
@@ -428,7 +459,7 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({
         </button>
 
         <button
-          onClick={onResetDraft}
+          onClick={handleResetDraft}
           className="text-xs font-bold font-headline uppercase tracking-widest text-slate-400 hover:text-white bg-slate-800 hover:bg-red-600 px-6 py-4 rounded-full transition border border-slate-700 shadow flex items-center gap-2"
         >
           <RefreshCw className="w-4 h-4" /> ABANDON DRAFT
