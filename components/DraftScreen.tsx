@@ -111,24 +111,31 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({ draftState, onUpdateDr
   // Pick the opponent on first load
   // Applied to the *current* draft, so a pick made while this loads isn't lost
   const needsOpponent = !draftState.defense;
+  const [opponentAttempt, setOpponentAttempt] = useState(0);
   useEffect(() => {
     if (!needsOpponent) return;
     let stale = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     fetch(`/api/draft-pool${seed ? `?seed=${seed}` : ''}`)
       .then((r) => r.json())
       .then((d) => {
-        if (stale || !d.success || !d.defense) return;
+        if (stale) return;
+        if (!d.success || !d.defense) throw new Error('No opponent returned');
         onUpdateDraft((cur) => {
           if (cur.defense) return cur;
           const next = { ...cur, defense: d.defense };
           return { ...next, isComplete: Boolean(next.qb && next.rb && next.wr1 && next.wr2 && next.te && next.defense) };
         });
       })
-      .catch(() => {});
+      .catch(() => {
+        // Retry with backoff so a blip doesn't leave kickoff disabled until a reload
+        if (!stale) retry = setTimeout(() => setOpponentAttempt((n) => n + 1), Math.min(10_000, 1000 * 2 ** opponentAttempt));
+      });
     return () => {
       stale = true; // reset or unmount before the response: drop it
+      clearTimeout(retry);
     };
-  }, [needsOpponent, onUpdateDraft, seed]);
+  }, [needsOpponent, onUpdateDraft, seed, opponentAttempt]);
 
   const fetchCandidates = async (slot: SlotDef): Promise<Player[]> => {
     const cached = slotCandidates[slot.key];

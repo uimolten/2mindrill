@@ -12,8 +12,10 @@ export const dynamic = 'force-dynamic';
 
 const limit = createRateLimiter({ capacity: 10, refillPerSecond: 0.2 });
 const MAX_TURNS = 6;
-/** Total simulated drives one request may run across all tool calls. */
+/** Simulated drives one request may run across all tool calls (each call also runs a baseline estimate). */
 const SIM_BUDGET = 16_000;
+/** Reserved for the simulator-only fallback: 4 calls + baseline at 1,000 drives each. */
+const FALLBACK_TRIALS = 1000;
 
 const CallEnum = z.enum(CALL_IDS as [CallId, ...CallId[]]);
 // Model output is untrusted too: every function call's args are validated before running
@@ -91,9 +93,10 @@ export async function POST(request: NextRequest) {
     if (name === 'simulate_plays') {
       const a = SimulateArgs.safeParse(args);
       if (!a.success) return { error: 'Invalid arguments: calls must be RUN, WR1, WR2 or TE; trials 200-4000.' };
-      const trials = Math.min(a.data.trials ?? 2000, Math.floor(budget / a.data.calls.length));
+      const cost = a.data.calls.length + 1; // per trial: each call plus the baseline estimate
+      const trials = Math.min(a.data.trials ?? 2000, Math.floor(budget / cost));
       if (trials < 200) return { error: 'Simulation budget for this question is used up. Submit a recommendation from the results you have.' };
-      budget -= trials * a.data.calls.length;
+      budget -= trials * cost;
       a.data.calls.forEach((c) => simulated.add(c));
       lastEvaluation = evaluateCalls(state, draft, { calls: a.data.calls, trials });
       trace.push({ tool: 'simulate_plays', detail: `${a.data.calls.length} call${a.data.calls.length > 1 ? 's' : ''} x ${trials.toLocaleString()} drives` });
@@ -134,7 +137,7 @@ export async function POST(request: NextRequest) {
 
   if (!pick) {
     // The model didn't finish (error, safety block, or no submission): answer from the simulator
-    const advice = simulationAdvice(state, draft);
+    const advice = simulationAdvice(state, draft, FALLBACK_TRIALS); // separate, bounded reserve
     return NextResponse.json({ ...advice, trace: [...trace, ...advice.trace] });
   }
   const advice: CoordinatorAdvice = { source: 'gemini', ...pick, trace, evaluation: lastEvaluation };
