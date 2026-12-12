@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import Anthropic from '@anthropic-ai/sdk';
 import { CommentaryRequestSchema } from '@/lib/ai/schemas';
 import { COMMENTARY_SYSTEM, commentaryFacts, fallbackCommentary } from '@/lib/ai/commentary';
-import { FALLBACK, MODEL, getClaude } from '@/lib/ai/client';
+import { MODEL, getGemini } from '@/lib/ai/client';
 import { clientKey, createRateLimiter } from '@/lib/rateLimit';
 
 export const runtime = 'nodejs';
@@ -26,7 +25,7 @@ export async function POST(request: NextRequest) {
   }
   const req = parsed.data;
   const fallback = fallbackCommentary(req);
-  const claude = getClaude();
+  const gemini = getGemini();
 
   const textHeaders = (source: string) => ({
     'Content-Type': 'text/plain; charset=utf-8',
@@ -34,39 +33,39 @@ export async function POST(request: NextRequest) {
     'X-Commentary-Source': source,
   });
 
-  if (!claude) return new Response(fallback, { headers: textHeaders('offline') });
+  if (!gemini) return new Response(fallback, { headers: textHeaders('offline') });
 
   const encoder = new TextEncoder();
   const body = new ReadableStream<Uint8Array>({
     async start(controller) {
       let sent = 0;
       try {
-        const stream = claude.beta.messages.stream({
-          ...FALLBACK,
+        const stream = await gemini.models.generateContentStream({
           model: MODEL,
-          max_tokens: 1024,
-          output_config: { effort: 'low' }, // a short call needs speed more than deliberation
-          system: COMMENTARY_SYSTEM,
-          messages: [{ role: 'user', content: JSON.stringify(commentaryFacts(req)) }],
+          contents: JSON.stringify(commentaryFacts(req)),
+          config: {
+            systemInstruction: COMMENTARY_SYSTEM,
+            temperature: 0.9,
+            maxOutputTokens: 200,
+            thinkingConfig: { thinkingBudget: 0 }, // a short call needs speed more than deliberation
+          },
         });
-        stream.on('text', (delta) => {
-          sent += delta.length;
-          controller.enqueue(encoder.encode(delta));
-        });
-        const final = await stream.finalMessage();
-        // A refusal or empty reply: fall back, unless part of a call already reached the booth
-        if (sent === 0) controller.enqueue(encoder.encode(fallback));
-        if (final.stop_reason === 'refusal') console.warn('Commentary request declined by the model');
+        for await (const chunk of stream) {
+          const delta = chunk.text;
+          if (delta) {
+            sent += delta.length;
+            controller.enqueue(encoder.encode(delta));
+          }
+        }
       } catch (err) {
-        if (err instanceof Anthropic.APIError) console.warn(`Commentary API error ${err.status}: ${err.message}`);
-        else console.warn('Commentary stream failed', err);
-        // Nothing streamed yet: send the offline call instead of an empty booth
-        if (sent === 0) controller.enqueue(encoder.encode(fallback));
+        console.warn('Gemini commentary stream failed', err);
       } finally {
+        // Nothing streamed (error, safety block, empty reply): send the offline call instead
+        if (sent === 0) controller.enqueue(encoder.encode(fallback));
         controller.close();
       }
     },
   });
 
-  return new Response(body, { headers: textHeaders('claude') });
+  return new Response(body, { headers: textHeaders('gemini') });
 }

@@ -4,7 +4,7 @@ import { situationalCompletionProbability, downAndDistance, formatClock, isDespe
 import { CALL_IDS, CallId, Evaluation, evaluateCalls } from '@/lib/simulation';
 
 export interface CoordinatorAdvice {
-  source: 'claude' | 'simulation';
+  source: 'gemini' | 'simulation';
   call: CallId;
   headline: string;
   reasoning: string;

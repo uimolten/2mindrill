@@ -55,7 +55,7 @@ export function Booth({ log, live = {}, children }: BoothProps) {
             <motion.div key={latest.id} initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }}>
               <div className="mb-1 flex items-center gap-2 font-cond text-xs font-bold text-fd">
                 <span>{latest.playDetails} · {latest.timestamp}</span>
-                {live[latest.id]?.source === 'claude' && <span className="bg-los px-1 text-[10px] text-white">Claude</span>}
+                {live[latest.id]?.source === 'gemini' && <span className="bg-los px-1 text-[10px] text-white">Gemini</span>}
               </div>
               <Typewriter text={live[latest.id]?.text || latest.text} />
             </motion.div>

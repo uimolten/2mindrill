@@ -73,8 +73,8 @@ export function CoordinatorPanel({ status, disabled, onRun, onDismiss }: Props) 
                 <div className="min-w-0">
                   <div className="mb-1 flex flex-wrap items-center gap-2 font-cond text-xs font-bold">
                     <span className="text-chalk-dim">Offensive coordinator</span>
-                    <span className={`px-1.5 py-0.5 ${status.advice.source === 'claude' ? 'bg-los text-white' : 'bg-white/10 text-chalk'}`}>
-                      {status.advice.source === 'claude' ? 'Claude' : 'Simulator'}
+                    <span className={`px-1.5 py-0.5 ${status.advice.source === 'gemini' ? 'bg-los text-white' : 'bg-white/10 text-chalk'}`}>
+                      {status.advice.source === 'gemini' ? 'Gemini' : 'Simulator'}
                     </span>
                   </div>
                   <div className="type-button text-2xl text-fd">{status.advice.headline}</div>

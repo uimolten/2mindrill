@@ -28,13 +28,13 @@ It looks and plays like a TV broadcast: a 3D field with all 22 players animated 
 
 Completions now use yards per completion; deep shots complete at 75% of the normal rate; Hail Mary odds shrink with distance. On random real drafts the policy now wins about 7.6% from kickoff (7.1% before), but those wins come from the drive, and win probability falls as time runs out. A regression test (`never rewards running out the clock`) keeps it that way.
 
-## AI features (Claude API)
+## AI features (Gemini API)
 
-Both features are optional. Without `ANTHROPIC_API_KEY` the game runs fully offline with a template commentator and a simulator-only coordinator.
+Both features are optional. Without `GEMINI_API_KEY` the game runs fully offline with a template commentator and a simulator-only coordinator.
 
 - **Play-by-play** (`app/api/commentary`). The request starts at the snap and streams text back as plain chunks, so the call is ready when the play ends and types out as tokens arrive. The prompt gets the play as structured facts (exact yardage, down and distance, win-probability swing) and is told not to invent outcomes. If the stream hasn't started within 1.5 s, the engine's own description is used instead.
-- **Ask the OC** (`app/api/coordinator`). A tool-use agent built on the SDK's tool runner, with three tools: `get_situation` (scoreboard, roster, matchup odds), `simulate_plays` (the same Monte Carlo engine, running on the server), and `submit_recommendation` (a structured final answer). The UI shows the tool calls it made. If the API errors or the model doesn't submit, the route answers from the simulator alone.
-- Requests are validated with Zod, rate-limited per IP with a token bucket, and use server-side model fallback for declined requests.
+- **Ask the OC** (`app/api/coordinator`). A function-calling agent loop on the `@google/genai` SDK, with three tools: `get_situation` (scoreboard, roster, matchup odds), `simulate_plays` (the same Monte Carlo engine, running on the server), and `submit_recommendation` (a structured final answer). The UI shows the tool calls it made. If the API errors or the model doesn't submit, the route answers from the simulator alone.
+- Requests and the model's function-call arguments are validated with Zod, and requests are rate-limited per IP with a token bucket.
 
 ## Engineering
 
@@ -43,7 +43,7 @@ Both features are optional. Without `ANTHROPIC_API_KEY` the game runs fully offl
 | App | Next.js 14 (App Router), React 18, TypeScript |
 | UI | Tailwind, Framer Motion, CSS 3D transforms, Web Audio (procedural sounds) |
 | Simulation | Pure TypeScript engine with an injected seeded RNG; Monte Carlo in a Web Worker |
-| AI | Claude API via `@anthropic-ai/sdk`: streaming, tool use, Zod validation |
+| AI | Gemini API via `@google/genai`: streaming, function calling, Zod validation |
 | Quality | Vitest (engine, simulation, ratings, animation, AI schemas), ESLint, GitHub Actions CI |
 | Design | Figma: tokens, components and screens designed before the rebuild |
 
@@ -53,7 +53,7 @@ app/
   play/page.tsx            draft → matchup intro → drive
   api/draft-pool           seeded player sampling
   api/commentary           streaming play-by-play
-  api/coordinator          tool-use agent
+  api/coordinator          function-calling agent
 lib/
   gameEngine.ts            the rules: one pure function per snap
   simulation.ts            Monte Carlo win probability
@@ -70,7 +70,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:3000. To turn on the AI features, copy `.env.example` to `.env.local` and set `ANTHROPIC_API_KEY`.
+Open http://localhost:3000. To turn on the AI features, copy `.env.example` to `.env.local` and set `GEMINI_API_KEY`.
 
 ```bash
 npm test           # unit tests
