@@ -28,6 +28,11 @@ export function generateGaussianRandom(mean: number, stdDev: number, rng: Rng = 
   return mean + z0 * stdDev;
 }
 
+/** "1 yard", "7 yards", "-1 yard". */
+export function yards(n: number): string {
+  return `${n} yard${Math.abs(n) === 1 ? '' : 's'}`;
+}
+
 /** Random integer within a min/max range (inclusive). */
 function randomInt(min: number, max: number, rng: Rng): number {
   return Math.floor(rng() * (max - min + 1)) + min;
@@ -41,9 +46,38 @@ export function isDesperationSituation(state: Pick<GameState, 'clockSeconds' | '
   return state.clockSeconds <= 30 && state.fieldPosition < 60;
 }
 
-/** Completion probability (0-100) for a throw, before the dice roll. */
+/** Completion probability (0-100) for a normal throw, before the dice roll. */
 export function completionProbability(qb: Player, receiver: Player, defense: Defense): number {
   return ((qb.completionPct + receiver.catchPct) / 2) * defense.passDefRating;
+}
+
+/**
+ * Deep shots are harder to complete than the QB's normal throws.
+ * Tuned with the Monte Carlo model (lib/simulation.ts): without these penalties a
+ * 75-yard Hail Mary won about 35% of the time, so stalling the clock beat playing the drive.
+ */
+export const DESPERATION_COMPLETION_FACTOR = 0.75;
+export function hailMaryCompletionFactor(yardsToGo: number): number {
+  return Math.max(0.15, Math.min(0.6, 0.9 - yardsToGo / 100));
+}
+
+/** Completion probability (0-100) for this snap, including deep-shot and Hail Mary penalties. */
+export function situationalCompletionProbability(
+  qb: Player,
+  receiver: Player,
+  defense: Defense,
+  state?: Pick<GameState, 'clockSeconds' | 'fieldPosition'>
+): number {
+  const base = completionProbability(qb, receiver, defense);
+  if (!state) return base;
+  if (isHailMarySituation(state)) return base * hailMaryCompletionFactor(100 - state.fieldPosition);
+  if (isDesperationSituation(state)) return base * DESPERATION_COMPLETION_FACTOR;
+  return base;
+}
+
+/** Yards per completion, from yards per attempt and completion rate. */
+export function yardsPerCompletion(qb: Player): number {
+  return qb.passYardsPerAtt / Math.max(0.3, qb.completionPct / 100);
 }
 
 /** Executes a run play calculation. */
@@ -63,9 +97,11 @@ export function executeRunPlay(
   // In-bounds run: 20-28 seconds of clock
   const timeElapsed = randomInt(20, 28, rng);
 
-  let description = `${rb.name} takes the handoff up the middle for a gain of ${yardsGained} yards!`;
-  if (yardsGained < 0) {
-    description = `${rb.name} is met in the backfield by the ${defense.nickname} for a loss of ${Math.abs(yardsGained)} yards!`;
+  let description = `${rb.name} takes the handoff up the middle for a gain of ${yards(yardsGained)}!`;
+  if (yardsGained === 0) {
+    description = `${rb.name} runs into a wall at the line and is stopped for no gain.`;
+  } else if (yardsGained < 0) {
+    description = `${rb.name} is met in the backfield by the ${defense.nickname} for a loss of ${yards(Math.abs(yardsGained))}!`;
   } else if (yardsGained >= 15) {
     description = `BREAKOUT! ${rb.name} finds a seam, bounces off a tackle and bursts downfield for ${yardsGained} yards!`;
   }
@@ -85,7 +121,7 @@ export function executePassPlay(
   const isDesperation = Boolean(gameState && !isHailMary && isDesperationSituation(gameState));
 
   const roll = rng() * 100;
-  const isComplete = roll <= completionProbability(qb, receiver, defense);
+  const isComplete = roll <= situationalCompletionProbability(qb, receiver, defense, gameState);
 
   if (!isComplete) {
     let description = `${qb.name} drops back, fires toward ${receiver.name}, but the pass falls incomplete!`;
@@ -98,8 +134,9 @@ export function executePassPlay(
     return { yardsGained: 0, isComplete: false, timeElapsed: 5, description, isHailMary };
   }
 
-  // Completed pass: mean yards from QB YPA scaled by defense pass rating
-  let meanYards = qb.passYardsPerAtt * defense.passDefRating;
+  // Completed pass: yards are centered on the QB's yards per *completion*.
+  // (Yards per attempt already averages in the incompletions, which the roll above handles.)
+  let meanYards = yardsPerCompletion(qb) * defense.passDefRating;
   let stdDev = 6.2;
 
   if (isHailMary && gameState) {
@@ -117,7 +154,7 @@ export function executePassPlay(
   // Completed pass: 12-18 seconds of clock
   const timeElapsed = randomInt(12, 18, rng);
 
-  let description = `${qb.name} connects with ${receiver.name} for a gain of ${yardsGained} yards!`;
+  let description = `${qb.name} connects with ${receiver.name} for a gain of ${yards(yardsGained)}!`;
   if (isHailMary && gameState && gameState.fieldPosition + yardsGained >= 100) {
     description = `MIRACLE! ${qb.name}'s Hail Mary is caught by ${receiver.name} in the endzone for a game-winning TOUCHDOWN!`;
   } else if (isDesperation && yardsGained >= 25) {

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useAnimationControls } from 'framer-motion';
 import { GameState, DraftState, PlayResult } from '@/types/game';
 import { downAndDistance, formatClock, processPlay, yardLineLabel } from '@/lib/gameEngine';
@@ -11,7 +11,13 @@ import { PlayCallTray, PlayCall } from './game/PlayCallTray';
 import { Booth } from './game/Booth';
 import { ResultBanner, BannerData } from './game/ResultBanner';
 import { EndScreen } from './game/EndScreen';
+import { WinProbability } from './game/WinProbability';
+import { AskOcButton, CoordinatorPanel, CoordinatorStatus } from './game/CoordinatorPanel';
 import { crowd, thud, whistle } from '@/lib/sound';
+import { useWinProbability } from '@/lib/useWinProbability';
+import { winProbability } from '@/lib/simulation';
+import { CommentaryStream, commentaryRequest, streamCommentary } from '@/lib/commentaryClient';
+import type { CoordinatorAdvice } from '@/lib/ai/coordinator';
 
 interface GameScreenProps {
   gameState: GameState;
@@ -26,7 +32,8 @@ interface InFlight {
   lastPlay: PlayResult;
   before: GameState;
   after: GameState;
-  commentary: Promise<{ text: string; intensity: PlayResult['callIntensity'] }>;
+  logId: string;
+  commentary: CommentaryStream;
 }
 
 function bannerFor(play: PlayResult, after: GameState): BannerData {
@@ -40,30 +47,6 @@ function bannerFor(play: PlayResult, after: GameState): BannerData {
   return { kind: 'gain', title: `+${play.yardsGained}`, sub: `${downAndDistance(after)} at the ${spot}` };
 }
 
-async function fetchCommentary(play: PlayResult, before: GameState, after: GameState, draft: DraftState) {
-  const fallback = { text: play.description, intensity: play.callIntensity };
-  try {
-    const res = await fetch('/api/simulate-play', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        playType: play.playType,
-        ballCarrierOrTarget: play.targetPlayerName,
-        quarterbackName: draft.qb?.name ?? 'Quarterback',
-        defenseName: draft.defense?.team ?? 'Defense',
-        yardsGained: play.yardsGained,
-        isCompletion: play.isComplete,
-        previousState: { down: before.down, distance: before.distance, fieldPosition: before.fieldPosition, clockSeconds: before.clockSeconds },
-        newState: { down: after.down, distance: after.distance, fieldPosition: after.fieldPosition, clockSeconds: after.clockSeconds, gameStatus: after.gameStatus },
-      }),
-    });
-    const data = await res.json();
-    return data.success && data.commentary ? { text: data.commentary as string, intensity: (data.callIntensity ?? play.callIntensity) as PlayResult['callIntensity'] } : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
 const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T) => Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback), ms))]);
 
 export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, onUpdateGameState, onRematch, onResetGame }) => {
@@ -71,11 +54,25 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
   const [playKey, setPlayKey] = useState(0);
   const [banner, setBanner] = useState<BannerData | null>(null);
   const [showEnd, setShowEnd] = useState(false);
+  const [live, setLive] = useState<Record<string, { text: string; source: string }>>({});
+  const [wpHistory, setWpHistory] = useState<number[]>([]);
+  const [oc, setOc] = useState<CoordinatorStatus>({ kind: 'idle' });
   const shake = useAnimationControls();
   const busyRef = useRef(false);
 
   const isGameOver = gameState.gameStatus === 'WON' || gameState.gameStatus === 'LOST';
   const busy = Boolean(inFlight) || isGameOver;
+
+  // Monte Carlo win probability, recomputed in a Web Worker after every play
+  const wp = useWinProbability(gameState, draftState);
+  const wpFresh = wp && wp.playIndex === gameState.totalPlays ? wp : null;
+  useEffect(() => {
+    if (!wp) return;
+    setWpHistory((h) => [...h.slice(0, wp.playIndex), wp.evaluation.current.wp]);
+  }, [wp]);
+
+  // A new snap makes the coordinator's last answer stale
+  useEffect(() => setOc({ kind: 'idle' }), [gameState.totalPlays]);
 
   const handleCall = useCallback(
     (call: PlayCall) => {
@@ -85,10 +82,20 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
       const script = buildPlayScript(lastPlay);
       thud(70, 0.5); // "Hut!"
       if (lastPlay.yardsGained >= 15 || lastPlay.isTouchdown) setTimeout(() => crowd(0.8, script.duration + 0.6), script.duration * 450);
-      setInFlight({ script, lastPlay, before: gameState, after: updatedState, commentary: fetchCommentary(lastPlay, gameState, updatedState, draftState) });
+
+      // Ask for commentary at the snap so it streams in as the play ends.
+      // A quick main-thread estimate of the new win probability lets the booth react to big swings.
+      const wpBefore = wpFresh?.evaluation.current.wp;
+      const wpAfter = wpBefore === undefined ? undefined : winProbability(updatedState, draftState, { trials: 300 }).wp;
+      const commentary = streamCommentary(
+        commentaryRequest(lastPlay, gameState, updatedState, draftState, wpBefore === undefined || wpAfter === undefined ? undefined : { before: wpBefore, after: wpAfter })
+      );
+      const logId = `log-${updatedState.totalPlays}-${Date.now()}`;
+      setInFlight({ script, lastPlay, before: gameState, after: updatedState, logId, commentary });
       setPlayKey((k) => k + 1);
+      setOc({ kind: 'idle' });
     },
-    [gameState, draftState]
+    [gameState, draftState, wpFresh]
   );
 
   const handlePlayEnd = useCallback(async () => {
@@ -104,15 +111,19 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
       thud(90, 0.5);
     }
 
-    const c = await withTimeout(commentary, 2500, { text: lastPlay.description, intensity: lastPlay.callIntensity });
+    // Give the stream a moment to start; if it doesn't, the engine's own description is the call
+    const streaming = await withTimeout(commentary.ready, 1500, false);
+    if (streaming) commentary.subscribe((text, source) => setLive((m) => ({ ...m, [inFlight.logId]: { text, source } })));
+    else commentary.abort();
+
     onUpdateGameState({
       ...after,
       commentaryLog: [
         ...after.commentaryLog,
         {
-          id: `log-${after.totalPlays}-${Date.now()}`,
-          text: c.text,
-          intensity: c.intensity,
+          id: inFlight.logId,
+          text: lastPlay.description,
+          intensity: lastPlay.callIntensity,
           timestamp: formatClock(after.clockSeconds),
           playDetails: `${lastPlay.playType === 'RUN' ? 'Run' : 'Pass'} · ${lastPlay.targetPlayerName} · ${lastPlay.yardsGained > 0 ? '+' : ''}${lastPlay.yardsGained} yds`,
         },
@@ -135,8 +146,43 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
     setInFlight(null);
     setBanner(null);
     setShowEnd(false);
+    setLive({});
+    setWpHistory([]);
+    setOc({ kind: 'idle' });
     busyRef.current = false;
   };
+
+  const askOc = useCallback(async () => {
+    if (busyRef.current || gameState.gameStatus !== 'IN_PROGRESS') return;
+    setOc({ kind: 'loading' });
+    const snap = gameState.totalPlays;
+    try {
+      const { playHistory: _h, commentaryLog: _c, ...situation } = gameState;
+      const { isComplete: _done, ...draft } = draftState;
+      const res = await fetch('/api/coordinator', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state: situation, draft }),
+      });
+      if (!res.ok) throw new Error(res.status === 429 ? 'The OC needs a breather. Try again in a few seconds.' : 'No answer from the booth.');
+      const advice = (await res.json()) as CoordinatorAdvice;
+      // Only show it if no play was run while we waited
+      setOc((cur) => (cur.kind === 'loading' && snap === gameState.totalPlays ? { kind: 'ready', advice } : cur));
+    } catch (e) {
+      setOc({ kind: 'error', message: e instanceof Error ? e.message : 'No answer from the booth.' });
+    }
+  }, [gameState, draftState]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.key === 'q' || e.key === 'Q') && !e.metaKey && !e.ctrlKey && !busy) askOc();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [askOc, busy]);
+
+  const runAdvice = (advice: CoordinatorAdvice) =>
+    handleCall(advice.call === 'RUN' ? { type: 'RUN' } : { type: 'PASS', slot: advice.call });
 
   // While a play runs, the scorebug ticks from the old clock to the new one
   const shownState = gameState;
@@ -187,13 +233,26 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
         <div>
           <div className="mb-3 flex items-baseline justify-between">
             <h2 className="type-display slant text-3xl text-chalk">Call the play</h2>
-            <span className="font-cond text-sm font-semibold text-chalk-dim">
-              {inFlight ? 'Play running…' : `${downAndDistance(shownState)} · Press 1–4`}
-            </span>
+            <div className="flex items-center gap-3">
+              <span className="hidden font-cond text-sm font-semibold text-chalk-dim sm:inline">
+                {inFlight ? 'Play running…' : `${downAndDistance(shownState)} · Press 1–4`}
+              </span>
+              <AskOcButton disabled={busy} loading={oc.kind === 'loading'} onAsk={askOc} />
+            </div>
           </div>
-          <PlayCallTray draftState={draftState} gameState={shownState} disabled={busy} onCall={handleCall} />
+          <CoordinatorPanel status={oc} disabled={busy} onAsk={askOc} onRun={runAdvice} onDismiss={() => setOc({ kind: 'idle' })} />
+          <PlayCallTray
+            draftState={draftState}
+            gameState={shownState}
+            disabled={busy}
+            onCall={handleCall}
+            analytics={wpFresh?.evaluation}
+            ocPick={oc.kind === 'ready' ? oc.advice.call : null}
+          />
         </div>
-        <Booth log={gameState.commentaryLog} />
+        <Booth log={gameState.commentaryLog} live={live}>
+          <WinProbability history={wpHistory} result={wpFresh} />
+        </Booth>
       </div>
 
       <AnimatePresence>

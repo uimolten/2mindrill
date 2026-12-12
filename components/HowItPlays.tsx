@@ -16,12 +16,17 @@ const SECTIONS = [
   },
   {
     title: 'Passing',
-    body: 'Completion chance is the average of your QB’s completion rate and the receiver’s catch rate, scaled by the defense’s pass rating. Catches then draw yards around the QB’s yards per attempt.',
+    body: 'Completion chance is the average of your QB’s completion rate and the receiver’s catch rate, scaled by the defense’s pass rating. Catches then draw yards around the QB’s yards per completion (yards per attempt divided by completion rate, so incompletions aren’t counted twice).',
     formula: 'P(catch) = ((QB cmp% + WR catch%) / 2) × pass D',
   },
   {
     title: 'The clock',
-    body: 'Runs burn 20 to 28 seconds. Catches burn 12 to 18. Incompletions stop the clock after 5. Inside 30 seconds and short of midfield, your QB throws deeper and wilder; with 5 seconds left it’s a Hail Mary.',
+    body: 'Runs burn 20 to 28 seconds. Catches burn 12 to 18. Incompletions stop the clock after 5. Inside 30 seconds and short of midfield, your QB throws deeper but completes fewer; with 5 seconds left it’s a Hail Mary, and the farther out you are, the longer the odds.',
+  },
+  {
+    title: 'Win probability',
+    body: 'Because every snap is a seeded dice roll, the game can play out the rest of your drive thousands of times in a background thread. The booth shows how often you score from here; each play card shows your odds if you call it. Ask the OC (Q) and an AI coordinator reads the situation, runs those simulations as tools, and recommends a call.',
+    formula: 'WP = wins / n    ±1.96 √(WP(1−WP) / n)',
   },
   {
     title: 'Win condition',
