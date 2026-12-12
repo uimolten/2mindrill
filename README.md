@@ -1,75 +1,84 @@
-# 🏈 2-Minute Drill: Ultimate NFL Simulation
+# 2:00 Drill
 
-![2-Minute Drill](https://img.shields.io/badge/Next.js-14-black?style=flat-square&logo=next.js)
-![React](https://img.shields.io/badge/React-18-blue?style=flat-square&logo=react)
-![TailwindCSS](https://img.shields.io/badge/Tailwind-CSS-38B2AC?style=flat-square&logo=tailwind-css)
-![TypeScript](https://img.shields.io/badge/TypeScript-Blue?style=flat-square&logo=typescript)
+![CI](https://github.com/uimolten/2mindrill/actions/workflows/ci.yml/badge.svg)
 
-**2-Minute Drill** is a premium, high-stakes football simulation web application. 
+Down 17–21, two minutes left, ball on your own 25. Draft five real player-seasons, then call plays against one of the great NFL defenses of the last 25 years and try to score before the clock runs out.
 
-You find yourself in the ultimate high-pressure situation: **Down by 4 points, 2:00 left on the clock, ball on your own 25-yard line.** Your objective is to draft a legendary 5-man offensive squad and march down the field against some of the greatest historical defenses in NFL history to win the game.
+It looks and plays like a TV broadcast: a 3D field with all 22 players animated on every snap, a live scorebug, play cards with drawn routes, and a booth calling the action. Underneath, every snap is a seeded probability model, and the game uses that model to show your live win probability and to power an AI offensive coordinator you can ask for advice.
 
----
+## How it plays
 
-## 🎮 The Gameplay Loop
+1. **Draft.** Open a pack for each slot (QB, RB, WR1, WR2, TE) and pick one of three real seasons from 2000–2023. Cards are rated 55–99 by percentile within position.
+2. **Drive.** Pick from four plays: an inside zone run, or a post, deep out or seam to one of your receivers. Each card shows the odds and your win probability if you call it.
+3. **Ask the OC** (press Q). An AI coordinator reads the situation, runs simulations, and recommends a call.
+4. **Daily drill.** `/play?mode=daily` seeds the draft and defense from the date, so everyone gets the same roster options that day.
 
-### 1. The Draft Room
-Before the drive begins, you must assemble your offense. You are given three randomized candidates for each of the five skill positions:
-*   **Quarterback (QB)**
-*   **Running Back (RB)**
-*   **Wide Receiver 1 (WR1)**
-*   **Wide Receiver 2 (WR2)**
-*   **Tight End (TE)**
+## The simulation
 
-You can review their historical career stats (completion percentages, average yards, touchdown ratios) and lock them into your roster. 
+**Plays.** Run yards are normally distributed around the back's yards per carry, scaled by the defense (Box-Muller transform). A pass is completed with probability `((QB cmp% + receiver catch%) / 2) × pass D`, and a completion gains yards around the QB's yards per completion. Runs and catches burn 20–28 and 12–18 seconds; incompletions stop the clock after 5.
 
-### 2. The Defense
-You will randomly face off against a legendary NFL defense (e.g., the 1985 Chicago Bears, 2000 Baltimore Ravens, or 2013 Seattle Seahawks). Their historical Defensive Value Over Average (DVOA) will heavily impact your offensive success.
+**Seeded randomness.** The engine never calls `Math.random` directly; every function takes an `rng` (mulberry32). That makes plays reproducible, which the tests, the daily drill and the simulator all rely on.
 
-### 3. The Simulation Engine
-The core gameplay relies on a highly advanced probability engine:
-*   **Mathematical Realism:** Every play is mathematically simulated using the **Box-Muller Transform**, which creates a realistic statistical bell curve based on your drafted players' real-life career metrics.
-*   **Clock Management:** You must choose whether to pass or run. Incomplete passes stop the clock, while runs and completions keep it ticking. 
-*   **Desperation AI:** As time runs out, the engine automatically adjusts. If you have less than 30 seconds left and poor field position, your QB will take riskier, deeper shots. If there are only 5 seconds left, your QB will attempt a desperation Hail Mary to the endzone.
+**Win probability (Monte Carlo).** From any situation, the game plays out the rest of the drive thousands of times with a simple coaching policy and counts touchdowns. Each play card's number forces that call first, then lets the policy finish the drive. Every call is compared using the same random seeds per trial (common random numbers), so differences between calls aren't drowned out by luck later in the drive. The model reports a standard error, and the coordinator treats overlapping intervals as a tie. About 7,500 drives run in a Web Worker in roughly 50 ms, so the field animation never stutters.
 
----
+**What the model found.** The first version of the simulator showed that win probability went *up* as the clock ran down: for a sample team, a 75-yard Hail Mary with 5 seconds left won 35% of the time, versus 13% for playing the whole drive. Two engine bugs caused it:
 
-## 🛠️ Tech Stack & Architecture
+- Completed passes were centered on yards per *attempt*, which already averages in incompletions, so incompletions were counted twice and normal drives were too hard.
+- Deep "desperation" throws and Hail Marys kept the QB's full completion rate.
 
-*   **Frontend Framework:** Next.js 14 (App Router) & React 18
-*   **Styling & UI:** Tailwind CSS and Framer Motion for cinematic, physics-based animations and a premium glassmorphic sports aesthetic.
-*   **Data Pipeline:** Custom Node.js/Python scripts that process raw `nflverse` historical CSV data, calculate career averages, and automatically augment player profiles with high-resolution ESPN CDN headshots into a lightweight, local JSON payload.
-*   **Deployment:** Optimized for Vercel edge networks.
+Completions now use yards per completion; deep shots complete at 75% of the normal rate; Hail Mary odds shrink with distance. On random real drafts the policy now wins about 7.6% from kickoff (7.1% before), but those wins come from the drive, and win probability falls as time runs out. A regression test (`never rewards running out the clock`) keeps it that way.
 
----
+## AI features (Gemini API)
 
-## 🚀 Getting Started
+Both features are optional. Without `GEMINI_API_KEY` the game runs fully offline with a template commentator and a simulator-only coordinator.
 
-To run the simulation locally on your machine:
+- **Play-by-play** (`app/api/commentary`). The request starts at the snap and streams text back as plain chunks, so the call is ready when the play ends and types out as tokens arrive. The prompt gets the play as structured facts (exact yardage, down and distance, win-probability swing) and is told not to invent outcomes. If the stream hasn't started within 1.5 s, the engine's own description is used instead.
+- **Ask the OC** (`app/api/coordinator`). A function-calling agent loop on the `@google/genai` SDK, with three tools: `get_situation` (scoreboard, roster, matchup odds), `simulate_plays` (the same Monte Carlo engine, running on the server), and `submit_recommendation` (a structured final answer). The UI shows the tool calls it made. If the API errors or the model doesn't submit, the route answers from the simulator alone.
+- Requests and the model's function-call arguments are validated with Zod, and requests are rate-limited per IP with a token bucket.
 
-### Prerequisites
-Make sure you have [Node.js](https://nodejs.org/) installed on your machine.
+## Engineering
 
-### Installation
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/YOUR-USERNAME/2-minute-drill.git
-   cd 2-minute-drill
-   ```
+| | |
+|---|---|
+| App | Next.js 14 (App Router), React 18, TypeScript |
+| UI | Tailwind, Framer Motion, CSS 3D transforms, Web Audio (procedural sounds) |
+| Simulation | Pure TypeScript engine with an injected seeded RNG; Monte Carlo in a Web Worker |
+| AI | Gemini API via `@google/genai`: streaming, function calling, Zod validation |
+| Quality | Vitest (engine, simulation, ratings, animation, AI schemas), ESLint, GitHub Actions CI |
+| Design | Figma: tokens, components and screens designed before the rebuild |
 
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
+```
+app/
+  page.tsx                 title screen
+  play/page.tsx            draft → matchup intro → drive
+  api/draft-pool           seeded player sampling
+  api/commentary           streaming play-by-play
+  api/coordinator          function-calling agent
+lib/
+  gameEngine.ts            the rules: one pure function per snap
+  simulation.ts            Monte Carlo win probability
+  simulation.worker.ts     runs it off the main thread
+  playAnimation.ts         turns a play result into keyframes for 22 players
+  ai/                      prompts, schemas, coordinator tools
+tests/                     vitest suites
+```
 
-3. Start the development server:
-   ```bash
-   npm run dev
-   ```
+## Running it
 
-4. Open your browser and navigate to `http://localhost:3000` to enter the draft!
+```bash
+npm install
+npm run dev
+```
 
----
+Open http://localhost:3000. To turn on the AI features, copy `.env.example` to `.env.local` and set `GEMINI_API_KEY`.
 
-## 📝 License
-This project is for educational and entertainment purposes. Player data and images belong to their respective owners.
+```bash
+npm test           # unit tests
+npm run lint
+npm run typecheck
+npm run build
+```
+
+## Data
+
+Player seasons come from nflverse data, processed by `scripts/build_full_dataset.py`. Player data and images belong to their respective owners; this project is for education and entertainment.

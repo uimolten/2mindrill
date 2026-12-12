@@ -3,68 +3,70 @@ import fs from 'fs';
 import path from 'path';
 import { Player, Position } from '@/types/game';
 import { HISTORICAL_DEFENSES } from '@/lib/data/historicalData';
+import { rateAll } from '@/lib/ratings';
+import { Rng, hashString, mulberry32 } from '@/lib/rng';
 
-// Cache in memory on server
+// Rated players are cached in memory per server instance
 let cachedPlayers: Player[] | null = null;
 
 function loadAllPlayers(): Player[] {
   if (cachedPlayers) return cachedPlayers;
-
   try {
     const jsonPath = path.join(process.cwd(), 'lib', 'data', 'nflverse_players.json');
     if (fs.existsSync(jsonPath)) {
-      const fileData = fs.readFileSync(jsonPath, 'utf-8');
-      cachedPlayers = JSON.parse(fileData) as Player[];
+      const raw = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as Player[];
+      cachedPlayers = rateAll(raw);
       return cachedPlayers;
     }
   } catch (err) {
     console.error('Error loading nflverse_players.json:', err);
   }
-
   return [];
+}
+
+/** Partial Fisher-Yates: unbiased, unlike sort(() => 0.5 - Math.random()). */
+function sample<T>(items: T[], count: number, rng: Rng): T[] {
+  const arr = [...items];
+  const n = Math.min(count, arr.length);
+  for (let i = 0; i < n; i++) {
+    const j = i + Math.floor(rng() * (arr.length - i));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr.slice(0, n);
 }
 
 export async function GET(request: NextRequest) {
   try {
     const searchParams = request.nextUrl.searchParams;
     const requestedPosition = searchParams.get('position') as Position | null;
+    // Optional seed (e.g. the daily challenge): same seed -> same candidates and defense
+    const seed = searchParams.get('seed');
+    const rng: Rng = seed ? mulberry32(hashString(`${seed}:${requestedPosition ?? 'defense'}`)) : Math.random;
+    const defenseRng: Rng = seed ? mulberry32(hashString(`${seed}:defense`)) : Math.random;
 
     const allPlayers = loadAllPlayers();
 
     let availablePlayers = allPlayers;
     if (requestedPosition) {
-      if (requestedPosition === 'WR1' || requestedPosition === 'WR2') {
-        availablePlayers = allPlayers.filter(
-          (p) => p.position === 'WR1' || p.position === 'WR2'
-        );
-      } else {
-        availablePlayers = allPlayers.filter(
-          (p) => p.position === requestedPosition
-        );
-      }
+      availablePlayers =
+        requestedPosition === 'WR1' || requestedPosition === 'WR2'
+          ? allPlayers.filter((p) => p.position === 'WR1' || p.position === 'WR2')
+          : allPlayers.filter((p) => p.position === requestedPosition);
     }
+    if (availablePlayers.length === 0) availablePlayers = allPlayers;
 
-    if (availablePlayers.length === 0) {
-      availablePlayers = allPlayers;
-    }
-
-    // Shuffle and select 3 candidates
-    const shuffled = [...availablePlayers].sort(() => 0.5 - Math.random());
-    const candidates = shuffled.slice(0, 3);
-
-    // Pick a random boss defense
-    const randomDefense = HISTORICAL_DEFENSES[Math.floor(Math.random() * HISTORICAL_DEFENSES.length)];
+    // WR2 draws from the same pool as WR1, so offset the daily seed to avoid identical picks
+    const candidates = sample(availablePlayers, requestedPosition === 'WR2' ? 6 : 3, rng).slice(-3);
+    const defense = HISTORICAL_DEFENSES[Math.floor(defenseRng() * HISTORICAL_DEFENSES.length)];
 
     return NextResponse.json({
       success: true,
       candidates,
-      defense: randomDefense,
+      defense,
       totalPoolSize: availablePlayers.length,
     });
-  } catch (error: any) {
-    return NextResponse.json(
-      { success: false, error: error.message || 'Failed to fetch draft pool' },
-      { status: 500 }
-    );
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to fetch draft pool';
+    return NextResponse.json({ success: false, error: message }, { status: 500 });
   }
 }

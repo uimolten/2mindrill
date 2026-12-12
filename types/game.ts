@@ -12,10 +12,18 @@ export interface Player {
   catchPct: number;        // e.g. 72.5 (WR/TE)
   avatarUrl?: string;
   accolades?: string;
+  /** 50-99 overall rating, computed from percentile rank within position. */
+  ovr?: number;
+  tier?: Tier;
 }
+
+export type Tier = 'LEGEND' | 'GOLD' | 'SILVER' | 'BRONZE';
 
 export interface Defense {
   id: string;
+  abbr: string;  // e.g. 'SEA', shown on the scorebug
+  color: string; // team accent color
+
   team: string;
   year: number;
   nickname: string;
@@ -39,9 +47,14 @@ export interface DraftState {
 
 export type PlayType = 'RUN' | 'PASS';
 export type TargetReceiver = 'WR1' | 'WR2' | 'TE';
+export type BallCarrierSlot = 'RB' | TargetReceiver;
 
 export interface PlayResult {
   playType: PlayType;
+  targetSlot: BallCarrierSlot;
+  /** Field position before the snap, needed to replay the play on the field. */
+  startFieldPosition: number;
+  isHailMary?: boolean;
   targetPlayerName: string;
   yardsGained: number;
   isComplete: boolean;
