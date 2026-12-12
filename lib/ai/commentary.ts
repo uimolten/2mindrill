@@ -5,7 +5,7 @@ export const COMMENTARY_SYSTEM = `You are the play-by-play voice of a TV broadca
 
 You get the facts of one play as JSON. Call it like a live broadcast: one or two sentences, at most 45 words, plain text with no markdown or quotation marks.
 
-The facts are the ground truth. Use the exact yardage and names given and never invent a different result, penalty or injury. Say whether the drive moved the chains or what down it is now when that matters. When win probability moved a lot, you may mention the swing in words ("that changes everything"), not as a percentage. A touchdown gets your biggest call; a turnover on downs or the clock running out ends the game for the offense.`;
+The facts are the ground truth. Use the exact yardage and names given and never invent a different result, penalty, injury, formation or defensive scheme. Only say the offense moved the chains or got a first down if the facts say "First down". Say whether the drive moved the chains or what down it is now when that matters. When win probability moved a lot, you may mention the swing in words ("that changes everything"), not as a percentage. A touchdown gets your biggest call; a turnover on downs or the clock running out ends the game for the offense.`;
 
 function spot(fieldPosition: number) {
   return fieldPosition >= 100 ? 'the end zone' : `the ${yardLineLabel(fieldPosition)}`;

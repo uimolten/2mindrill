@@ -46,8 +46,7 @@ export async function POST(request: NextRequest) {
           config: {
             systemInstruction: COMMENTARY_SYSTEM,
             temperature: 0.9,
-            maxOutputTokens: 200,
-            thinkingConfig: { thinkingBudget: 0 }, // a short call needs speed more than deliberation
+            maxOutputTokens: 120,
           },
         });
         for await (const chunk of stream) {
