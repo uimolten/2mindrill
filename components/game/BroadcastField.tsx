@@ -109,7 +109,13 @@ export function BroadcastField({ los, lineToGain, script, playKey, defense, onPl
     const animate = tr ? { x: tr.xs.map(px), y: tr.ys.map(py) } : { x: px(idle[id].x), y: py(idle[id].y) };
     const transition = tr && playTransition ? { ...playTransition, times: tr.times } : { type: 'spring' as const, stiffness: 60, damping: 16, mass: 1.2 };
     return (
-      <motion.div key={`${id}-${tr ? playKey : 'idle'}`} className="absolute left-0 top-0 [transform-style:preserve-3d]" initial={false} animate={animate} transition={transition}>
+      <motion.div
+        key={`${id}-${tr ? playKey : 'idle'}`}
+        className="absolute left-0 top-0 [transform-style:preserve-3d]"
+        initial={tr ? { x: px(tr.xs[0]), y: py(tr.ys[0]) } : false}
+        animate={animate}
+        transition={transition}
+      >
         <div className="absolute h-[8px] w-[20px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/40" />
         <Token kind={kind} label={LABELS[id]} highlight={Boolean(script && script.carrierId === id)} />
       </motion.div>
@@ -156,13 +162,13 @@ export function BroadcastField({ los, lineToGain, script, playKey, defense, onPl
           {/* Ball: shadow on the turf, ball lifted with translateZ */}
           {ballTrack && playTransition && (
             <>
-              <motion.div key={`bs-${playKey}`} className="absolute left-0 top-0" initial={false} animate={{ x: ballTrack.xs.map(px), y: ballTrack.ys.map(py) }} transition={{ ...playTransition, times: ballTrack.times }}>
+              <motion.div key={`bs-${playKey}`} className="absolute left-0 top-0" initial={{ x: px(ballTrack.xs[0]), y: py(ballTrack.ys[0]) }} animate={{ x: ballTrack.xs.map(px), y: ballTrack.ys.map(py) }} transition={{ ...playTransition, times: ballTrack.times }}>
                 <div className="h-[6px] w-[12px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/50" />
               </motion.div>
               <motion.div
                 key={`b-${playKey}`}
                 className="absolute left-0 top-0 [transform-style:preserve-3d]"
-                initial={false}
+                initial={{ x: px(ballTrack.xs[0]), y: py(ballTrack.ys[0]), z: ballTrack.zs[0] * YD }}
                 animate={{ x: ballTrack.xs.map(px), y: ballTrack.ys.map(py), z: ballTrack.zs.map((z) => z * YD) }}
                 transition={{ ...playTransition, times: ballTrack.times }}
               >

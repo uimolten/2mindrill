@@ -25,6 +25,8 @@ interface GameScreenProps {
   onUpdateGameState: (newState: GameState) => void;
   onRematch: () => void;
   onResetGame: () => void;
+  /** True while the matchup intro covers the field: no snaps or shortcuts yet. */
+  paused?: boolean;
 }
 
 interface InFlight {
@@ -49,7 +51,7 @@ function bannerFor(play: PlayResult, after: GameState): BannerData {
 
 const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T) => Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback), ms))]);
 
-export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, onUpdateGameState, onRematch, onResetGame }) => {
+export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, onUpdateGameState, onRematch, onResetGame, paused = false }) => {
   const [inFlight, setInFlight] = useState<InFlight | null>(null);
   const [playKey, setPlayKey] = useState(0);
   const [banner, setBanner] = useState<BannerData | null>(null);
@@ -61,7 +63,13 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
   const busyRef = useRef(false);
 
   const isGameOver = gameState.gameStatus === 'WON' || gameState.gameStatus === 'LOST';
-  const busy = Boolean(inFlight) || isGameOver;
+  const busy = Boolean(inFlight) || isGameOver || paused;
+  // Each coordinator request gets an id; any newer request, snap, dismissal or reset invalidates older ones
+  const ocRequest = useRef(0);
+  const clearOc = useCallback(() => {
+    ocRequest.current++;
+    setOc({ kind: 'idle' });
+  }, []);
 
   // Monte Carlo win probability, recomputed in a Web Worker after every play
   const wp = useWinProbability(gameState, draftState);
@@ -72,11 +80,11 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
   }, [wp]);
 
   // A new snap makes the coordinator's last answer stale
-  useEffect(() => setOc({ kind: 'idle' }), [gameState.totalPlays]);
+  useEffect(() => clearOc(), [gameState.totalPlays, clearOc]);
 
   const handleCall = useCallback(
     (call: PlayCall) => {
-      if (busyRef.current || gameState.gameStatus !== 'IN_PROGRESS') return;
+      if (busyRef.current || paused || gameState.gameStatus !== 'IN_PROGRESS') return;
       busyRef.current = true;
       const { updatedState, lastPlay } = processPlay(gameState, draftState, call.type, call.type === 'PASS' ? call.slot : undefined);
       const script = buildPlayScript(lastPlay);
@@ -93,9 +101,9 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
       const logId = `log-${updatedState.totalPlays}-${Date.now()}`;
       setInFlight({ script, lastPlay, before: gameState, after: updatedState, logId, commentary });
       setPlayKey((k) => k + 1);
-      setOc({ kind: 'idle' });
+      clearOc();
     },
-    [gameState, draftState, wpFresh]
+    [gameState, draftState, wpFresh, paused, clearOc]
   );
 
   const handlePlayEnd = useCallback(async () => {
@@ -148,14 +156,14 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
     setShowEnd(false);
     setLive({});
     setWpHistory([]);
-    setOc({ kind: 'idle' });
+    clearOc();
     busyRef.current = false;
   };
 
   const askOc = useCallback(async () => {
-    if (busyRef.current || gameState.gameStatus !== 'IN_PROGRESS') return;
+    if (busyRef.current || paused || gameState.gameStatus !== 'IN_PROGRESS') return;
+    const id = ++ocRequest.current;
     setOc({ kind: 'loading' });
-    const snap = gameState.totalPlays;
     try {
       const { playHistory: _h, commentaryLog: _c, ...situation } = gameState;
       const { isComplete: _done, ...draft } = draftState;
@@ -167,11 +175,11 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
       if (!res.ok) throw new Error(res.status === 429 ? 'The OC needs a breather. Try again in a few seconds.' : 'No answer from the booth.');
       const advice = (await res.json()) as CoordinatorAdvice;
       // Only show it if no play was run while we waited
-      setOc((cur) => (cur.kind === 'loading' && snap === gameState.totalPlays ? { kind: 'ready', advice } : cur));
+      if (id === ocRequest.current) setOc({ kind: 'ready', advice });
     } catch (e) {
-      setOc({ kind: 'error', message: e instanceof Error ? e.message : 'No answer from the booth.' });
+      if (id === ocRequest.current) setOc({ kind: 'error', message: e instanceof Error ? e.message : 'No answer from the booth.' });
     }
-  }, [gameState, draftState]);
+  }, [gameState, draftState, paused]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -240,7 +248,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
               <AskOcButton disabled={busy} loading={oc.kind === 'loading'} onAsk={askOc} />
             </div>
           </div>
-          <CoordinatorPanel status={oc} disabled={busy} onAsk={askOc} onRun={runAdvice} onDismiss={() => setOc({ kind: 'idle' })} />
+          <CoordinatorPanel status={oc} disabled={busy} onAsk={askOc} onRun={runAdvice} onDismiss={clearOc} />
           <PlayCallTray
             draftState={draftState}
             gameState={shownState}

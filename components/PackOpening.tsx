@@ -35,10 +35,12 @@ export function PackOpening({ label, title, loadCandidates, current, onSelect, o
   const [cards, setCards] = useState<Player[]>([]);
   const [error, setError] = useState<string | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let alive = true;
     const started = Date.now();
+    const opener = document.activeElement as HTMLElement | null;
     closeRef.current?.focus();
     loadCandidates()
       .then((c) => {
@@ -59,11 +61,28 @@ export function PackOpening({ label, title, loadCandidates, current, onSelect, o
         setError(e.message);
         setPhase('error');
       });
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') return onClose();
+      if (e.key !== 'Tab' || !dialogRef.current) return;
+      // Keep focus inside the pack: the draft behind it stays unreachable
+      const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'));
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const inside = dialogRef.current.contains(document.activeElement);
+      if (e.shiftKey && (document.activeElement === first || !inside)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (document.activeElement === last || !inside)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
     window.addEventListener('keydown', onKey);
     return () => {
       alive = false;
       window.removeEventListener('keydown', onKey);
+      opener?.focus?.(); // back to the slot that opened the pack
     };
     // loadCandidates identity changes every render of the parent; run once per open
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -71,6 +90,7 @@ export function PackOpening({ label, title, loadCandidates, current, onSelect, o
 
   return (
     <motion.div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={`${title} pack`}

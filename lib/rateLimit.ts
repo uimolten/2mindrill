@@ -21,6 +21,15 @@ export function createRateLimiter({ capacity, refillPerSecond }: { capacity: num
   };
 }
 
+/**
+ * Client identity for rate limiting. Prefer headers the hosting platform sets
+ * itself (Vercel overwrites these, so callers can't spoof them). The first
+ * X-Forwarded-For entry is caller-controlled, so only the last hop, which our
+ * own proxy appended, is used as a fallback.
+ */
 export function clientKey(headers: Headers): string {
-  return headers.get('x-forwarded-for')?.split(',')[0].trim() || headers.get('x-real-ip') || 'local';
+  const trusted = headers.get('x-vercel-forwarded-for') || headers.get('x-real-ip');
+  if (trusted) return trusted.split(',')[0].trim();
+  const hops = headers.get('x-forwarded-for')?.split(',').map((h) => h.trim()).filter(Boolean);
+  return hops?.length ? hops[hops.length - 1] : 'local';
 }

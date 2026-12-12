@@ -12,6 +12,8 @@ export const dynamic = 'force-dynamic';
 
 const limit = createRateLimiter({ capacity: 10, refillPerSecond: 0.2 });
 const MAX_TURNS = 6;
+/** Total simulated drives one request may run across all tool calls. */
+const SIM_BUDGET = 16_000;
 
 const CallEnum = z.enum(CALL_IDS as [CallId, ...CallId[]]);
 // Model output is untrusted too: every function call's args are validated before running
@@ -78,6 +80,8 @@ export async function POST(request: NextRequest) {
   const trace: CoordinatorAdvice['trace'] = [];
   let lastEvaluation: Evaluation | undefined;
   let pick: z.infer<typeof SubmitArgs> | undefined;
+  let budget = SIM_BUDGET;
+  const simulated = new Set<CallId>();
 
   const runTool = (name: string, args: unknown): Record<string, unknown> => {
     if (name === 'get_situation') {
@@ -87,7 +91,10 @@ export async function POST(request: NextRequest) {
     if (name === 'simulate_plays') {
       const a = SimulateArgs.safeParse(args);
       if (!a.success) return { error: 'Invalid arguments: calls must be RUN, WR1, WR2 or TE; trials 200-4000.' };
-      const trials = a.data.trials ?? 2000;
+      const trials = Math.min(a.data.trials ?? 2000, Math.floor(budget / a.data.calls.length));
+      if (trials < 200) return { error: 'Simulation budget for this question is used up. Submit a recommendation from the results you have.' };
+      budget -= trials * a.data.calls.length;
+      a.data.calls.forEach((c) => simulated.add(c));
       lastEvaluation = evaluateCalls(state, draft, { calls: a.data.calls, trials });
       trace.push({ tool: 'simulate_plays', detail: `${a.data.calls.length} call${a.data.calls.length > 1 ? 's' : ''} x ${trials.toLocaleString()} drives` });
       return summarizeEvaluation(lastEvaluation);
@@ -95,6 +102,8 @@ export async function POST(request: NextRequest) {
     if (name === 'submit_recommendation') {
       const a = SubmitArgs.safeParse(args);
       if (!a.success) return { error: 'Invalid arguments: call, headline (max 90 chars) and reasoning (max 400 chars) are required.' };
+      // The pick must rest on the simulator, not on instinct
+      if (!simulated.has(a.data.call)) return { error: `Run simulate_plays including ${a.data.call} before recommending it.` };
       pick = a.data;
       trace.push({ tool: 'submit_recommendation', detail: a.data.call });
       return { status: 'Delivered to the head coach.' };

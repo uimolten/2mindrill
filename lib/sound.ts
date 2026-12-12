@@ -12,7 +12,11 @@ let muted = false;
 const listeners = new Set<() => void>();
 
 if (typeof window !== 'undefined') {
-  muted = window.localStorage.getItem('drill:muted') === '1';
+  try {
+    muted = window.localStorage.getItem('drill:muted') === '1';
+  } catch {
+    // Storage blocked by browser policy: keep the in-memory default
+  }
 }
 
 function audio(): AudioContext | null {
@@ -20,9 +24,13 @@ function audio(): AudioContext | null {
   if (!ctx) {
     const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!Ctor) return null;
-    ctx = new Ctor();
+    try {
+      ctx = new Ctor();
+    } catch {
+      return null; // audio unavailable: play silently
+    }
   }
-  if (ctx.state === 'suspended') void ctx.resume();
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
   return ctx;
 }
 
@@ -132,7 +140,11 @@ export function fanfare(steps = [523, 659, 784, 1046]) {
 
 export function setMuted(next: boolean) {
   muted = next;
-  if (typeof window !== 'undefined') window.localStorage.setItem('drill:muted', next ? '1' : '0');
+  try {
+    if (typeof window !== 'undefined') window.localStorage.setItem('drill:muted', next ? '1' : '0');
+  } catch {
+    // Storage blocked: the choice lasts for this session only
+  }
   if (next && ctx) void ctx.suspend();
   listeners.forEach((l) => l());
 }

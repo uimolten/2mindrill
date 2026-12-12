@@ -64,7 +64,7 @@ function PlayInner() {
         {phase === 'draft' ? (
           <DraftScreen draftState={draftState} onUpdateDraft={setDraftState} onStartGame={startGame} onResetDraft={reset} seed={seed} />
         ) : (
-          <GameScreen gameState={gameState} draftState={draftState} onUpdateGameState={setGameState} onRematch={rematch} onResetGame={reset} />
+          <GameScreen gameState={gameState} draftState={draftState} onUpdateGameState={setGameState} onRematch={rematch} onResetGame={reset} paused={phase === 'intro'} />
         )}
       </main>
 

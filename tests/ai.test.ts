@@ -76,3 +76,20 @@ describe('rate limiter', () => {
     expect(take('a', 1000).ok).toBe(true);
   });
 });
+
+describe('review regressions', () => {
+  it('accepts dataset players with off-position outlier stats', async () => {
+    const { PlayerSchema } = await import('@/lib/ai/schemas');
+    const base = { id: 'x', name: 'X', team: 'NO', year: 2000, completionPct: 0, catchPct: 50 };
+    // 2000 Ricky Williams (RB) has 34 pass YPA; 2000 Eddie Kennison (WR) has 24 rush YPA
+    expect(PlayerSchema.safeParse({ ...base, position: 'RB', passYardsPerAtt: 34, rushYardsPerAtt: 3.5 }).success).toBe(true);
+    expect(PlayerSchema.safeParse({ ...base, position: 'WR1', passYardsPerAtt: 0, rushYardsPerAtt: 24 }).success).toBe(true);
+  });
+
+  it('keys rate limits on platform headers, not caller-supplied ones', async () => {
+    const { clientKey } = await import('@/lib/rateLimit');
+    expect(clientKey(new Headers({ 'x-forwarded-for': '6.6.6.6, 10.0.0.1', 'x-real-ip': '1.2.3.4' }))).toBe('1.2.3.4');
+    // Without a trusted header, the spoofable first hop is ignored
+    expect(clientKey(new Headers({ 'x-forwarded-for': '6.6.6.6, 10.0.0.1' }))).toBe('10.0.0.1');
+  });
+});

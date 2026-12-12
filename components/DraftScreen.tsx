@@ -10,7 +10,7 @@ import { thud } from '@/lib/sound';
 
 interface DraftScreenProps {
   draftState: DraftState;
-  onUpdateDraft: (next: DraftState) => void;
+  onUpdateDraft: React.Dispatch<React.SetStateAction<DraftState>>;
   onStartGame: () => void;
   onResetDraft: () => void;
   seed?: string;
@@ -109,13 +109,26 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({ draftState, onUpdateDr
   }, [hasAnyDrafted, draftState.defense]);
 
   // Pick the opponent on first load
+  // Applied to the *current* draft, so a pick made while this loads isn't lost
+  const needsOpponent = !draftState.defense;
   useEffect(() => {
-    if (draftState.defense) return;
+    if (!needsOpponent) return;
+    let stale = false;
     fetch(`/api/draft-pool${seed ? `?seed=${seed}` : ''}`)
       .then((r) => r.json())
-      .then((d) => d.success && d.defense && onUpdateDraft({ ...draftState, defense: d.defense }))
+      .then((d) => {
+        if (stale || !d.success || !d.defense) return;
+        onUpdateDraft((cur) => {
+          if (cur.defense) return cur;
+          const next = { ...cur, defense: d.defense };
+          return { ...next, isComplete: Boolean(next.qb && next.rb && next.wr1 && next.wr2 && next.te && next.defense) };
+        });
+      })
       .catch(() => {});
-  }, [draftState, onUpdateDraft, seed]);
+    return () => {
+      stale = true; // reset or unmount before the response: drop it
+    };
+  }, [needsOpponent, onUpdateDraft, seed]);
 
   const fetchCandidates = async (slot: SlotDef): Promise<Player[]> => {
     const cached = slotCandidates[slot.key];

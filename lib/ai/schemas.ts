@@ -15,9 +15,10 @@ export const PlayerSchema = z.object({
   position: z.enum(['QB', 'RB', 'WR1', 'WR2', 'TE']),
   team: z.string().max(40),
   year: z.number().int().min(1920).max(2100),
-  passYardsPerAtt: z.number().min(0).max(20),
+  // Bounds cover the shipped dataset, including stats a position doesn't use (an RB's pass YPA)
+  passYardsPerAtt: z.number().min(-50).max(150),
   completionPct: pct,
-  rushYardsPerAtt: z.number().min(-5).max(20),
+  rushYardsPerAtt: z.number().min(-50).max(150),
   catchPct: pct,
   accolades: z.string().max(200).optional(),
   ovr: z.number().optional(),
