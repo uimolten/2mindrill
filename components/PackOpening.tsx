@@ -41,6 +41,7 @@ export function PackOpening({ label, title, loadCandidates, current, onSelect, o
     let alive = true;
     const started = Date.now();
     const opener = document.activeElement as HTMLElement | null;
+    const openerSlot = opener?.closest<HTMLElement>('[data-slot]')?.dataset.slot;
     closeRef.current?.focus();
     loadCandidates()
       .then((c) => {
@@ -82,7 +83,13 @@ export function PackOpening({ label, title, loadCandidates, current, onSelect, o
     return () => {
       alive = false;
       window.removeEventListener('keydown', onKey);
-      opener?.focus?.(); // back to the slot that opened the pack
+      // Back to the slot that opened the pack. Signing a player swaps the empty
+      // slot button for a card, so fall back to whatever control now fills it.
+      const restore = () => {
+        if (opener?.isConnected) return opener.focus();
+        if (openerSlot) document.querySelector<HTMLElement>(`[data-slot="${openerSlot}"] button`)?.focus();
+      };
+      requestAnimationFrame(restore);
     };
     // loadCandidates identity changes every render of the parent; run once per open
     // eslint-disable-next-line react-hooks/exhaustive-deps

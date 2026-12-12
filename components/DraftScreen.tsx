@@ -206,7 +206,7 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({ draftState, onUpdateDr
             {SLOTS.map((slot) => {
               const p = draftState[slot.key];
               return (
-                <div key={slot.key} className="md:absolute md:-translate-x-1/2 md:-translate-y-1/2" style={{ left: slot.x, top: slot.y }}>
+                <div key={slot.key} data-slot={slot.key} className="md:absolute md:-translate-x-1/2 md:-translate-y-1/2" style={{ left: slot.x, top: slot.y }}>
                   <div className="md:hidden type-label mb-1 text-center text-chalk">{slot.label}</div>
                   {p ? (
                     <div className="group relative">
