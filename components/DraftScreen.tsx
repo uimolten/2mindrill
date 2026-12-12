@@ -1,470 +1,257 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { Player, Defense, DraftState, DraftSlotKey, Position } from '@/types/game';
-import { Shield, Sparkles, User, RefreshCw, Trophy, ChevronRight, Zap, Award } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AnimatePresence, LayoutGroup, motion } from 'framer-motion';
+import { Player, DraftState, DraftSlotKey, Position, Defense } from '@/types/game';
+import { PlayerCard } from './ui/PlayerCard';
+import { PackOpening } from './PackOpening';
+import { RefreshCw, Shuffle } from 'lucide-react';
+import { thud } from '@/lib/sound';
 
 interface DraftScreenProps {
   draftState: DraftState;
-  onUpdateDraft: (newDraftState: DraftState) => void;
+  onUpdateDraft: (next: DraftState) => void;
   onStartGame: () => void;
   onResetDraft: () => void;
+  seed?: string;
 }
 
-const SLOT_CONFIG: { key: DraftSlotKey; position: Position; label: string; icon: string }[] = [
-  { key: 'qb', position: 'QB', label: 'Quarterback (QB)', icon: '🎯' },
-  { key: 'rb', position: 'RB', label: 'Running Back (RB)', icon: '⚡' },
-  { key: 'wr1', position: 'WR1', label: 'Wide Receiver 1 (WR1)', icon: '🚀' },
-  { key: 'wr2', position: 'WR2', label: 'Wide Receiver 2 (WR2)', icon: '🔥' },
-  { key: 'te', position: 'TE', label: 'Tight End (TE)', icon: '💪' },
+type SlotDef = { key: DraftSlotKey; position: Position; label: string; full: string; x: string; y: string };
+
+// Formation coordinates (percent of the board): trips-right shotgun look
+const SLOTS: SlotDef[] = [
+  { key: 'wr1', position: 'WR1', label: 'WR1', full: 'Wide receiver 1', x: '9%', y: '30%' },
+  { key: 'te', position: 'TE', label: 'TE', full: 'Tight end', x: '70%', y: '30%' },
+  { key: 'wr2', position: 'WR2', label: 'WR2', full: 'Wide receiver 2', x: '91%', y: '30%' },
+  { key: 'qb', position: 'QB', label: 'QB', full: 'Quarterback', x: '40%', y: '62%' },
+  { key: 'rb', position: 'RB', label: 'RB', full: 'Running back', x: '60%', y: '68%' },
 ];
 
-export const DraftScreen: React.FC<DraftScreenProps> = ({
-  draftState,
-  onUpdateDraft,
-  onStartGame,
-  onResetDraft,
-}) => {
-  const [activeSlot, setActiveSlot] = useState<DraftSlotKey | null>(null);
-  const [candidates, setCandidates] = useState<Player[]>([]);
-  const [loading, setLoading] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
-  const [slotCandidates, setSlotCandidates] = useState<Record<string, Player[]>>({});
+function DefenseMeter({ label, value }: { label: string; value: number }) {
+  // value is a multiplier: 0.74 (elite) .. 1.0 (average). Show "stinginess".
+  const pct = Math.min(1, Math.max(0, (1.05 - value) / 0.35));
+  return (
+    <div className="min-w-[150px]">
+      <div className="flex justify-between font-cond text-xs font-bold text-chalk/80">
+        <span>{label}</span>
+        <span>×{value.toFixed(2)}</span>
+      </div>
+      <div className="mt-1 h-2 bg-black/40">
+        <motion.div className="h-full bg-chalk" initial={{ width: 0 }} animate={{ width: `${pct * 100}%` }} transition={{ delay: 0.4, duration: 0.8, ease: 'easeOut' }} />
+      </div>
+    </div>
+  );
+}
 
-  // Reset slot candidates if draft state is cleared completely
+function OpponentBanner({ defense, onReroll }: { defense: Defense; onReroll?: () => void }) {
+  return (
+    <motion.section
+      key={defense.id}
+      initial={{ x: 80, opacity: 0 }}
+      animate={{ x: 0, opacity: 1 }}
+      transition={{ type: 'spring', stiffness: 200, damping: 24 }}
+      className="plate relative overflow-hidden bg-def"
+      aria-label="Tonight's opponent"
+    >
+      <div className="absolute inset-y-0 right-0 w-1/3 opacity-60" style={{ background: `linear-gradient(100deg, transparent, ${defense.color})` }} />
+      <div className="absolute -right-6 -top-10 select-none type-display text-[11rem] leading-none text-black/15" aria-hidden>{defense.abbr}</div>
+      <div className="relative flex flex-col gap-5 p-5 md:flex-row md:items-end md:justify-between md:p-6">
+        <div className="max-w-2xl">
+          <p className="font-cond text-sm font-bold text-white/80">Tonight’s opponent · {defense.year}</p>
+          <h2 className="type-display slant mt-1 text-4xl text-white md:text-5xl">
+            {defense.team} <span className="text-stands-900">“{defense.nickname}”</span>
+          </h2>
+          <p className="mt-2 text-sm leading-relaxed text-white/85">{defense.description}</p>
+        </div>
+        <div className="flex items-end gap-5">
+          <div className="space-y-2">
+            <DefenseMeter label="Run D" value={defense.runDefRating} />
+            <DefenseMeter label="Pass D" value={defense.passDefRating} />
+          </div>
+          {onReroll && (
+            <button onClick={onReroll} className="plate-sm flex items-center gap-2 bg-stands-900/80 px-3 py-2 font-cond text-sm font-bold text-chalk hover:bg-stands-900" title="New opponent (clears your squad)">
+              <Shuffle className="h-4 w-4" /> New opponent
+            </button>
+          )}
+        </div>
+      </div>
+    </motion.section>
+  );
+}
+
+function EmptySlot({ slot, onClick }: { slot: SlotDef; onClick: () => void }) {
+  return (
+    <motion.button
+      type="button"
+      onClick={onClick}
+      whileHover={{ scale: 1.06 }}
+      whileTap={{ scale: 0.95 }}
+      className="group relative grid h-[188px] w-[132px] place-items-center border-2 border-dashed border-chalk/40 bg-stands-900/50 backdrop-blur-sm transition-colors hover:border-pylon hover:bg-stands-900/70"
+      aria-label={`Draft a ${slot.full}`}
+    >
+      <motion.span className="absolute inset-0 border-2 border-pylon" animate={{ opacity: [0, 0.8, 0] }} transition={{ duration: 2, repeat: Infinity }} />
+      <span className="text-center">
+        <span className="type-display block text-5xl text-chalk/80 group-hover:text-pylon">{slot.label}</span>
+        <span className="type-button mt-2 block text-sm text-pylon">Open pack</span>
+      </span>
+    </motion.button>
+  );
+}
+
+export const DraftScreen: React.FC<DraftScreenProps> = ({ draftState, onUpdateDraft, onStartGame, onResetDraft, seed }) => {
+  const [activeSlot, setActiveSlot] = useState<SlotDef | null>(null);
+  // Candidates are remembered per slot so closing a pack doesn't reroll it
+  const [slotCandidates, setSlotCandidates] = useState<Partial<Record<DraftSlotKey, Player[]>>>({});
+
+  const hasAnyDrafted = Boolean(draftState.qb || draftState.rb || draftState.wr1 || draftState.wr2 || draftState.te);
   useEffect(() => {
-    const hasAnyDrafted = Boolean(
-      draftState.qb || draftState.rb || draftState.wr1 || draftState.wr2 || draftState.te || draftState.defense
-    );
-    if (!hasAnyDrafted) {
-      setSlotCandidates({});
-    }
-  }, [draftState]);
+    if (!hasAnyDrafted && !draftState.defense) setSlotCandidates({});
+  }, [hasAnyDrafted, draftState.defense]);
 
-  // Initialize boss defense if not already set
+  // Pick the opponent on first load
   useEffect(() => {
-    if (!draftState.defense) {
-      fetch('/api/draft-pool')
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.success && data.defense) {
-            onUpdateDraft({ ...draftState, defense: data.defense });
-          }
-        })
-        .catch(() => { });
-    }
-  }, [draftState, onUpdateDraft]);
+    if (draftState.defense) return;
+    fetch(`/api/draft-pool${seed ? `?seed=${seed}` : ''}`)
+      .then((r) => r.json())
+      .then((d) => d.success && d.defense && onUpdateDraft({ ...draftState, defense: d.defense }))
+      .catch(() => {});
+  }, [draftState, onUpdateDraft, seed]);
 
-  const [rollNames, setRollNames] = useState<string[]>(['', '', '']);
-
-  useEffect(() => {
-    if (loading) {
-      const MOCK_NAMES = ['Manning', 'Brady', 'Peterson', 'Moss', 'Johnson', 'Gronkowski', 'Gonzalez', 'Tomlinson', 'Faulk', 'Owens', 'Harrison', 'Brees', 'Rodgers', 'Mahomes', 'Henry', 'McCaffrey', 'Kupp', 'Jefferson', 'Kelce', 'Kittle'];
-      const interval = setInterval(() => {
-        setRollNames([
-          MOCK_NAMES[Math.floor(Math.random() * MOCK_NAMES.length)],
-          MOCK_NAMES[Math.floor(Math.random() * MOCK_NAMES.length)],
-          MOCK_NAMES[Math.floor(Math.random() * MOCK_NAMES.length)],
-        ]);
-      }, 40); // Faster flashing for pack opening feel
-      return () => clearInterval(interval);
-    }
-  }, [loading]);
-
-  const handleRollSlot = async (slotKey: DraftSlotKey, position: Position) => {
-    setActiveSlot(slotKey);
-    setError(null);
-
-    // If candidates were already rolled for this slot in current draft, reuse them
-    if (slotCandidates[slotKey] && slotCandidates[slotKey].length > 0) {
-      setCandidates(slotCandidates[slotKey]);
-      setLoading(false);
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/draft-pool?position=${position}`);
-      const data = await res.json();
-
-      // Artificial delay for the rolling animation to feel satisfying
-      setTimeout(() => {
-        if (data.success) {
-          setCandidates(data.candidates);
-          setSlotCandidates((prev) => ({
-            ...prev,
-            [slotKey]: data.candidates,
-          }));
-        } else {
-          setError('Failed to fetch draft pool choices.');
-        }
-        setLoading(false);
-      }, 1200);
-    } catch (err: any) {
-      setError(err.message || 'Error fetching candidates.');
-      setLoading(false);
-    }
+  const fetchCandidates = async (slot: SlotDef): Promise<Player[]> => {
+    const cached = slotCandidates[slot.key];
+    if (cached?.length) return cached;
+    const res = await fetch(`/api/draft-pool?position=${slot.position}${seed ? `&seed=${seed}` : ''}`);
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error || 'Could not open this pack. Try again.');
+    setSlotCandidates((prev) => ({ ...prev, [slot.key]: data.candidates }));
+    return data.candidates;
   };
 
-  const handleSelectPlayer = (player: Player) => {
+  const handleSelect = (player: Player) => {
     if (!activeSlot) return;
-
-    const nextState: DraftState = {
-      ...draftState,
-      [activeSlot]: player,
-    };
-
-    // Check if all slots filled
-    const isAllFilled = Boolean(
-      nextState.qb && nextState.rb && nextState.wr1 && nextState.wr2 && nextState.te && nextState.defense
-    );
-
-    nextState.isComplete = isAllFilled;
-    onUpdateDraft(nextState);
+    const next: DraftState = { ...draftState, [activeSlot.key]: player };
+    next.isComplete = Boolean(next.qb && next.rb && next.wr1 && next.wr2 && next.te && next.defense);
+    onUpdateDraft(next);
     setActiveSlot(null);
-    setCandidates([]);
+    setTimeout(() => thud(80, 0.45), 380);
   };
 
   const handleRerollDefense = async () => {
-    try {
-      const res = await fetch('/api/draft-pool');
-      const data = await res.json();
-      if (data.success && data.defense) {
-        onUpdateDraft({
-          defense: data.defense,
-          isComplete: false,
-          qb: null,
-          rb: null,
-          wr1: null,
-          wr2: null,
-          te: null,
-        });
-        setActiveSlot(null);
-        setCandidates([]);
-        setSlotCandidates({});
-      }
-    } catch (e) { }
+    const res = await fetch('/api/draft-pool');
+    const data = await res.json();
+    if (data.success && data.defense) {
+      onUpdateDraft({ defense: data.defense, isComplete: false, qb: null, rb: null, wr1: null, wr2: null, te: null });
+      setSlotCandidates({});
+    }
   };
 
-  const handleResetDraft = () => {
-    setSlotCandidates({});
-    setActiveSlot(null);
-    setCandidates([]);
-    onResetDraft();
-  };
-
-  const isDraftComplete = Boolean(
-    draftState.qb && draftState.rb && draftState.wr1 && draftState.wr2 && draftState.te
-  );
+  const filled = SLOTS.filter((s) => draftState[s.key]).length;
+  const roster = SLOTS.map((s) => draftState[s.key]).filter(Boolean) as Player[];
+  const teamOvr = roster.length ? Math.round(roster.reduce((a, p) => a + (p.ovr ?? 70), 0) / roster.length) : null;
 
   return (
-    <div className="w-full max-w-6xl mx-auto px-4 py-6 flex flex-col gap-8">
-      {/* Header Banner */}
-      <div className="text-center space-y-3">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/30 text-blue-400 text-xs font-semibold tracking-wider uppercase shadow-inner">
-          <Zap className="w-3.5 h-3.5" /> PHASE 1: DRAFT YOUR 5-MAN OFFENSIVE SQUAD
-        </div>
-        <h1 className="text-3xl md:text-5xl font-black font-display tracking-tight text-white uppercase drop-shadow-md">
-          2-MINUTE <span className="text-transparent bg-clip-text bg-gradient-to-b from-yellow-300 to-yellow-600 drop-shadow">DRILL</span>
-        </h1>
-        <p className="text-slate-400 text-sm md:text-base max-w-2xl mx-auto">
-          You are trailing by 4 points with 2:00 on the clock at your own 25-yard line. Assemble your dream historical offensive lineup to slice through an elite defense!
-        </p>
-      </div>
-
-      {/* Boss Defense Card Preview */}
-      {draftState.defense && (
-        <div className="broadcast-panel p-5 md:p-6 relative overflow-hidden">
-          <div className="absolute top-0 right-0 w-64 h-64 bg-[url('data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI4IiBoZWlnaHQ9IjgiPjxwYXRoIGQ9Ik0wIDBMOCA4TTAgOEw4IDAiIHN0cm9rZT0iI2ZmMDAwMDIyIiBzdHJva2Utd2lkdGg9IjEiLz48L3N2Zz4=')] opacity-20 pointer-events-none mix-blend-overlay" />
-          <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 relative z-10">
-            <div className="flex items-center gap-4">
-              <div className="w-14 h-14 md:w-16 md:h-16 bg-gradient-to-br from-red-500 to-red-700 rounded-2xl flex items-center justify-center shadow-lg border border-red-400">
-                <Shield className="w-8 h-8 text-white drop-shadow" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-red-400 uppercase tracking-widest bg-red-950/80 px-2 py-0.5 rounded border border-red-500/30">
-                    OPPOSING DEFENSE
-                  </span>
-                  <span className="text-xs text-slate-400">({draftState.defense.year})</span>
-                </div>
-                <h3 className="text-xl md:text-2xl font-black font-display text-white mt-0.5">
-                  {draftState.defense.team} <span className="text-red-400">"{draftState.defense.nickname}"</span>
-                </h3>
-                <p className="text-xs md:text-sm text-slate-300 mt-1 max-w-xl">
-                  {draftState.defense.description}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3 self-end md:self-center">
-              <div className="bg-slate-950 border-2 border-slate-800 px-4 py-2 text-center shadow-[2px_2px_0_0_#1e293b]">
-                <span className="text-[10px] text-slate-400 block font-bold tracking-widest">DVOA RATING</span>
-                <span className="text-xl led-text text-red-500">{draftState.defense.dvoaRating * 100}%</span>
-              </div>
-            </div>
+    <LayoutGroup>
+      <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 md:px-8">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="type-display slant text-5xl text-chalk md:text-6xl">Build your offense</h1>
+            <p className="mt-1 font-cond text-lg text-chalk-dim">Open a pack for each position and keep one of three players.</p>
+          </div>
+          <div className="flex items-center gap-2 font-cond text-sm font-bold">
+            {SLOTS.map((s) => (
+              <span key={s.key} className={`plate-sm px-2.5 py-1 ${draftState[s.key] ? 'bg-fd text-stands-900' : 'bg-stands-700 text-chalk-dim'}`}>{s.label}</span>
+            ))}
           </div>
         </div>
-      )}
 
-      {/* 5-Man Roster Draft Slots */}
-      <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
-        {SLOT_CONFIG.map(({ key, position, label, icon }) => {
-          const player = draftState[key];
-          
-          let cardColorClass = 'mut-card-empty';
-          if (player) {
-            if (position.includes('QB')) cardColorClass = 'mut-card-qb';
-            else if (position.includes('RB')) cardColorClass = 'mut-card-rb';
-            else if (position.includes('WR')) cardColorClass = 'mut-card-wr';
-            else if (position.includes('TE')) cardColorClass = 'mut-card-te';
-          }
+        {draftState.defense && <OpponentBanner defense={draftState.defense} onReroll={seed ? undefined : handleRerollDefense} />}
 
-          return (
-            <div
-              key={key}
-              className={`mut-card min-h-[300px] flex flex-col ${cardColorClass} ${
-                player ? 'hover:scale-[1.02] shadow-[0_0_20px_rgba(0,0,0,0.5)]' : 'opacity-80 hover:opacity-100 hover:border-slate-500'
-              }`}
+        {/* Formation board */}
+        <section aria-label="Your formation" className="relative overflow-hidden border-4 border-chalk/80 turf-stripes [--stripe:48px] md:h-[520px]">
+          <div className="pointer-events-none absolute inset-0 hidden md:block" aria-hidden>
+            {/* line of scrimmage + hash marks */}
+            <div className="absolute inset-x-0 top-[51%] h-1 bg-los shadow-[0_0_12px_#2F80FF]" />
+            <div className="absolute inset-x-0 top-[22%] border-t-2 border-dashed border-fd/70" />
+            <span className="absolute right-3 top-[22%] -translate-y-full font-cond text-xs font-bold text-fd">Line to gain</span>
+            {[0, 1, 2, 3, 4].map((i) => (
+              <div key={i} className="absolute top-[54%] h-6 w-6 rounded-full border-2 border-chalk bg-stands-900/40" style={{ left: `calc(${42 + i * 4}% - 12px)` }} />
+            ))}
+            {/* defense marks */}
+            {[18, 30, 44, 50, 56, 70, 82].map((x, i) => (
+              <span key={i} className="type-display absolute text-3xl text-def/80" style={{ left: `${x}%`, top: i % 2 ? '8%' : '38%' }}>×</span>
+            ))}
+          </div>
+
+          <div className="relative flex flex-wrap justify-center gap-4 p-4 md:absolute md:inset-0 md:block md:p-0">
+            {SLOTS.map((slot) => {
+              const p = draftState[slot.key];
+              return (
+                <div key={slot.key} className="md:absolute md:-translate-x-1/2 md:-translate-y-1/2" style={{ left: slot.x, top: slot.y }}>
+                  <div className="md:hidden type-label mb-1 text-center text-chalk">{slot.label}</div>
+                  {p ? (
+                    <div className="group relative">
+                      <PlayerCard player={p} size="sm" slotLabel={slot.label} layoutId={`card-${p.id}`} action="Swap" onClick={() => setActiveSlot(slot)} />
+                      <span className="type-label pointer-events-none absolute -bottom-6 left-1/2 hidden -translate-x-1/2 whitespace-nowrap text-chalk opacity-0 transition-opacity group-hover:opacity-100 md:block">
+                        <RefreshCw className="mr-1 inline h-3 w-3" />Swap
+                      </span>
+                    </div>
+                  ) : (
+                    <EmptySlot slot={slot} onClick={() => setActiveSlot(slot)} />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Kickoff bar */}
+        <div className="plate flex flex-col items-center justify-between gap-4 bg-stands-800 p-4 md:flex-row md:p-5">
+          <div className="flex items-center gap-6">
+            <div>
+              <div className="type-label text-chalk-dim">Team overall</div>
+              <motion.div key={teamOvr ?? 'none'} initial={{ scale: 1.4, color: '#FFD400' }} animate={{ scale: 1, color: '#F2F0E6' }} className="type-display text-5xl">
+                {teamOvr ?? '--'}
+              </motion.div>
+            </div>
+            <div className="h-12 w-px bg-white/10" />
+            <div>
+              <div className="type-label text-chalk-dim">Signed</div>
+              <div className="type-display text-5xl text-chalk">{filled}<span className="text-chalk-dim">/5</span></div>
+            </div>
+          </div>
+          <div className="flex w-full items-center gap-3 md:w-auto">
+            <button onClick={() => { setSlotCandidates({}); onResetDraft(); }} className="plate-sm px-4 py-3 font-cond font-bold text-chalk-dim hover:bg-stands-700 hover:text-chalk">
+              Start over
+            </button>
+            <motion.button
+              onClick={onStartGame}
+              disabled={!draftState.isComplete}
+              whileHover={draftState.isComplete ? { scale: 1.04 } : undefined}
+              whileTap={draftState.isComplete ? { scale: 0.97 } : undefined}
+              animate={draftState.isComplete ? { boxShadow: ['0 0 0 0 rgba(255,106,19,0.7)', '0 0 0 18px rgba(255,106,19,0)'] } : {}}
+              transition={{ boxShadow: { duration: 1.4, repeat: Infinity } }}
+              className="plate type-button relative flex-1 overflow-hidden bg-pylon px-10 py-4 text-3xl text-stands-900 disabled:cursor-not-allowed disabled:bg-stands-700 disabled:text-chalk-dim md:flex-none"
             >
-              <div className="mut-card-inner">
-                {/* Top Section */}
-                <div className="flex items-center justify-between p-3 z-20 relative">
-                  <span className={`text-sm font-black font-headline flex items-center gap-1.5 drop-shadow ${player ? 'text-white' : 'text-slate-400'}`}>
-                    <span>{icon}</span> {position}
-                  </span>
-                </div>
-
-                {/* Middle Content */}
-                {player ? (
-                  <>
-                    <div className="absolute inset-0 flex flex-col justify-end pointer-events-none opacity-90 overflow-hidden">
-                      {player.avatarUrl ? (
-                        <img 
-                          src={player.avatarUrl} 
-                          alt={player.name} 
-                          className="w-full h-[85%] object-cover object-bottom transition-transform duration-500 scale-[1.1]"
-                          style={{ WebkitMaskImage: 'linear-gradient(to top, transparent 10%, black 50%)' }}
-                        />
-                      ) : (
-                        <div className="flex justify-center items-end h-[85%]">
-                          <User className="w-32 h-32 text-white/20 mb-[-20px]" />
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex-1 flex flex-col justify-end p-3 space-y-2 relative z-10">
-                      <div className="mb-1">
-                        <h4 className="text-xl font-extrabold text-white leading-none font-display drop-shadow-lg">{player.name}</h4>
-                        <p className="text-[11px] text-white/90 font-bold tracking-wider mt-1 drop-shadow-md">{player.team} | {player.year}</p>
-                      </div>
-
-                      <div className="bg-black/60 rounded-lg p-2.5 border border-white/10 space-y-1 backdrop-blur-md">
-                      {position === 'QB' && (
-                        <div className="flex justify-between text-xs">
-                          <span className="text-white/60">Comp / YPA:</span>
-                          <span className="font-bold text-white">{player.completionPct}% | {player.passYardsPerAtt}</span>
-                        </div>
-                      )}
-                      {position === 'RB' && (
-                        <div className="flex justify-between text-xs">
-                          <span className="text-white/60">Rush YPC:</span>
-                          <span className="font-bold text-white">{player.rushYardsPerAtt}</span>
-                        </div>
-                      )}
-                      {(position === 'WR1' || position === 'WR2' || position === 'TE') && (
-                        <div className="flex justify-between text-xs">
-                          <span className="text-white/60">Catch %:</span>
-                          <span className="font-bold text-white">{player.catchPct}%</span>
-                        </div>
-                      )}
-                      {player.accolades && (
-                        <p className="text-[9px] text-yellow-300/90 italic pt-1 border-t border-white/10 leading-tight">
-                          {player.accolades}
-                        </p>
-                      )}
-                    </div>
-                    </div>
-                  </>
-                ) : (
-                  <div className="flex-1 flex flex-col items-center justify-center space-y-2 p-4 text-center">
-                    <div className="w-14 h-14 rounded-full bg-slate-900/80 border border-slate-700 flex items-center justify-center text-slate-500 shadow-inner">
-                      <User className="w-8 h-8" />
-                    </div>
-                    <p className="text-xs font-bold text-slate-500 uppercase">Draft {position}</p>
-                  </div>
-                )}
-
-                {/* Bottom Action Button */}
-                <div className="p-2 w-full mt-auto">
-
-                  <button
-                    onClick={() => handleRollSlot(key, position)}
-                    className={`w-full py-2.5 px-3 font-black uppercase tracking-widest text-xs flex items-center justify-center gap-1.5 rounded-lg transition-all ${
-                      player
-                        ? 'bg-black/50 text-white hover:bg-black/70 border border-white/20'
-                        : 'bg-gradient-to-b from-blue-500 to-blue-700 text-white hover:from-blue-400 hover:to-blue-600 border border-blue-400 shadow-lg'
-                    }`}
-                  >
-                {player ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5" /> Swap Player
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-3.5 h-3.5" /> Roll {position}
-                  </>
-                )}
-                  </button>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Candidate Selector Modal */}
-      {activeSlot && (
-        <div className="fixed inset-0 z-50 bg-stadium-950/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-stadium-900 border border-emerald-500/40 rounded-3xl p-6 max-w-2xl w-full shadow-2xl space-y-6 animate-scale-up">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-4">
-              <div>
-                <h3 className="text-xl font-extrabold text-white font-display">
-                  Select Your {SLOT_CONFIG.find((s) => s.key === activeSlot)?.label}
-                </h3>
-                <p className="text-xs text-slate-400">Choose 1 of the 3 randomly generated historical stars</p>
-              </div>
-              <button
-                onClick={() => setActiveSlot(null)}
-                className="text-slate-400 hover:text-white text-sm bg-slate-800 px-3 py-1.5 rounded-lg border border-slate-700"
-              >
-                Close
-              </button>
-            </div>
-
-            {loading ? (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {[0, 1, 2].map((i) => (
-                  <div
-                    key={i}
-                    className="mut-card mut-card-empty min-h-[250px] animate-flash-strobe"
-                  >
-                    <div className="mut-card-inner flex flex-col justify-center items-center">
-                      <h4 className="text-2xl md:text-3xl font-black text-white font-display text-center uppercase tracking-wider">
-                        {rollNames[i]}
-                      </h4>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : error ? (
-              <div className="py-8 text-center text-red-400 text-sm">{error}</div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {candidates.map((player, index) => {
-                  let cardColorClass = 'mut-card-empty';
-                  if (player.position.includes('QB')) cardColorClass = 'mut-card-qb';
-                  else if (player.position.includes('RB')) cardColorClass = 'mut-card-rb';
-                  else if (player.position.includes('WR')) cardColorClass = 'mut-card-wr';
-                  else if (player.position.includes('TE')) cardColorClass = 'mut-card-te';
-
-                  return (
-                    <div
-                      key={player.id}
-                      onClick={() => handleSelectPlayer(player)}
-                      className={`mut-card ${cardColorClass} min-h-[300px] cursor-pointer hover:scale-[1.05] shadow-2xl animate-reveal-card`}
-                      style={{ animationDelay: `${index * 0.15}s` }}
-                    >
-                      <div className="mut-card-inner">
-                        <div className="flex justify-between items-start p-3 z-20 relative">
-                          <span className="text-sm font-black text-white font-headline drop-shadow">
-                            {player.position}
-                          </span>
-                        </div>
-                        
-                        <div className="absolute inset-0 flex flex-col justify-end pointer-events-none opacity-90 overflow-hidden">
-                          {player.avatarUrl ? (
-                            <img 
-                              src={player.avatarUrl} 
-                              alt={player.name} 
-                              className="w-full h-[85%] object-cover object-bottom transition-transform duration-500 scale-[1.1]"
-                              style={{ WebkitMaskImage: 'linear-gradient(to top, transparent 10%, black 50%)' }}
-                            />
-                          ) : (
-                            <div className="flex justify-center items-end h-[85%]">
-                              <User className="w-32 h-32 text-white/20 mb-[-20px]" />
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="flex-1 flex flex-col justify-end p-3 space-y-2 relative z-10">
-                          <div className="mb-1">
-                            <h4 className="text-xl font-extrabold text-white leading-none font-display drop-shadow-lg">{player.name}</h4>
-                            <p className="text-[11px] text-white/90 font-bold tracking-wider mt-1 drop-shadow-md">{player.team} | {player.year}</p>
-                          </div>
-                          
-                          <div className="bg-black/60 rounded-lg p-2 border border-white/10 text-xs space-y-1 backdrop-blur-md">
-                            {player.position === 'QB' && (
-                              <>
-                                <div className="flex justify-between"><span className="text-white/60">Pass YPA:</span><span className="font-bold text-white">{player.passYardsPerAtt}</span></div>
-                                <div className="flex justify-between"><span className="text-white/60">Comp %:</span><span className="font-bold text-white">{player.completionPct}%</span></div>
-                              </>
-                            )}
-                            {player.position === 'RB' && (
-                              <div className="flex justify-between"><span className="text-white/60">Rush YPC:</span><span className="font-bold text-white">{player.rushYardsPerAtt}</span></div>
-                            )}
-                            {(player.position.includes('WR') || player.position === 'TE') && (
-                              <div className="flex justify-between"><span className="text-white/60">Catch %:</span><span className="font-bold text-white">{player.catchPct}%</span></div>
-                            )}
-                            {player.accolades && (
-                              <p className="text-[9px] text-yellow-300/90 italic pt-1 border-t border-white/10 leading-tight">
-                                {player.accolades}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="p-2 relative z-20">
-                          <button className="w-full py-2 bg-black/70 text-white font-black text-xs rounded-lg transition border border-white/20 hover:bg-black/90 shadow-lg">
-                            Draft Player
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+              {draftState.isComplete ? 'Kick off' : `Sign ${5 - filled} more`}
+              {draftState.isComplete && <span className="absolute inset-y-0 left-0 w-1/3 animate-shine bg-gradient-to-r from-transparent via-white/50 to-transparent" />}
+            </motion.button>
           </div>
         </div>
-      )}
-
-      {/* Launch Button & Reset Draft */}
-      <div className="flex flex-col md:flex-row items-center justify-center gap-4 pt-4">
-        <button
-          onClick={onStartGame}
-          disabled={!isDraftComplete}
-          className={`w-full md:w-auto px-12 py-5 font-black text-2xl md:text-3xl font-display tracking-widest uppercase ${
-            isDraftComplete
-              ? 'broadcast-button-gold cursor-pointer'
-              : 'bg-slate-800 text-slate-500 border border-slate-700 rounded-full cursor-not-allowed shadow-inner'
-          }`}
-        >
-          {isDraftComplete ? (
-            <span className="flex items-center justify-center gap-3">
-              <Trophy className="w-6 h-6" /> START 2-MINUTE DRILL <ChevronRight className="w-6 h-6" />
-            </span>
-          ) : (
-            'DRAFT ALL 5 POSITIONS TO START'
-          )}
-        </button>
-
-        <button
-          onClick={handleResetDraft}
-          className="text-xs font-bold font-headline uppercase tracking-widest text-slate-400 hover:text-white bg-slate-800 hover:bg-red-600 px-6 py-4 rounded-full transition border border-slate-700 shadow flex items-center gap-2"
-        >
-          <RefreshCw className="w-4 h-4" /> ABANDON DRAFT
-        </button>
       </div>
-    </div>
+
+      <AnimatePresence>
+        {activeSlot && (
+          <PackOpening
+            key={activeSlot.key}
+            label={activeSlot.label}
+            title={activeSlot.full}
+            loadCandidates={() => fetchCandidates(activeSlot)}
+            current={draftState[activeSlot.key]}
+            onSelect={handleSelect}
+            onClose={() => setActiveSlot(null)}
+          />
+        )}
+      </AnimatePresence>
+    </LayoutGroup>
   );
 };

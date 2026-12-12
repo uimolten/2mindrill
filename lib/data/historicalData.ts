@@ -72,6 +72,8 @@ export const HISTORICAL_PLAYERS: Player[] = [
 export const HISTORICAL_DEFENSES: Defense[] = [
   {
     id: 'def-seahawks-2013',
+    abbr: 'SEA',
+    color: '#69BE28',
     team: 'Seattle Seahawks',
     year: 2013,
     nickname: 'Legion of Boom',
@@ -82,6 +84,8 @@ export const HISTORICAL_DEFENSES: Defense[] = [
   },
   {
     id: 'def-bears-1985',
+    abbr: 'CHI',
+    color: '#C83803',
     team: 'Chicago Bears',
     year: 1985,
     nickname: 'The 46 Defense',
@@ -92,6 +96,8 @@ export const HISTORICAL_DEFENSES: Defense[] = [
   },
   {
     id: 'def-ravens-2000',
+    abbr: 'BAL',
+    color: '#9E7C0C',
     team: 'Baltimore Ravens',
     year: 2000,
     nickname: 'Bullies of Baltimore',
@@ -102,6 +108,8 @@ export const HISTORICAL_DEFENSES: Defense[] = [
   },
   {
     id: 'def-bucs-2002',
+    abbr: 'TB',
+    color: '#D50A0A',
     team: 'Tampa Bay Buccaneers',
     year: 2002,
     nickname: 'Tampa 2 Dominance',
@@ -112,6 +120,8 @@ export const HISTORICAL_DEFENSES: Defense[] = [
   },
   {
     id: 'def-broncos-2015',
+    abbr: 'DEN',
+    color: '#FB4F14',
     team: 'Denver Broncos',
     year: 2015,
     nickname: 'No Fly Zone',
@@ -122,6 +132,8 @@ export const HISTORICAL_DEFENSES: Defense[] = [
   },
   {
     id: 'def-patriots-2019',
+    abbr: 'NE',
+    color: '#C60C30',
     team: 'New England Patriots',
     year: 2019,
     nickname: 'The Boogeymen',
@@ -132,6 +144,8 @@ export const HISTORICAL_DEFENSES: Defense[] = [
   },
   {
     id: 'def-steelers-2008',
+    abbr: 'PIT',
+    color: '#FFB612',
     team: 'Pittsburgh Steelers',
     year: 2008,
     nickname: 'Steel Curtain II',
