@@ -5,7 +5,7 @@ import { AnimatePresence, motion, useAnimationControls } from 'framer-motion';
 import { GameState, DraftState, PlayResult } from '@/types/game';
 import { downAndDistance, formatClock, processPlay, yardLineLabel } from '@/lib/gameEngine';
 import { PlayScript, buildPlayScript } from '@/lib/playAnimation';
-import { BroadcastField } from './game/BroadcastField';
+import { Field3D } from './game/Field3D';
 import { Scorebug } from './game/Scorebug';
 import { PlayCallTray, PlayCall } from './game/PlayCallTray';
 import { Booth } from './game/Booth';
@@ -203,12 +203,13 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
     <motion.div animate={shake} className="flex w-full flex-col">
       {/* Broadcast window */}
       <div className="relative">
-        <BroadcastField
+        <Field3D
           los={inFlight ? inFlight.before.fieldPosition : shownState.fieldPosition}
           lineToGain={inFlight ? inFlight.before.lineOfGain : shownState.lineOfGain}
           script={inFlight?.script ?? null}
           playKey={playKey}
           defense={draftState.defense!}
+          draft={draftState}
           onPlayEnd={handlePlayEnd}
         />
         <div className="absolute left-3 top-3 z-10 md:left-6 md:top-5">

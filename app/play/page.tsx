@@ -33,6 +33,8 @@ function PlayInner() {
     if (!draftState.isComplete) return;
     setGameState({ ...initializeGameState(), gameStatus: 'IN_PROGRESS' });
     setPhase('intro');
+    // Kick off sits at the bottom of the draft; start the game at the top of the field view
+    window.scrollTo({ top: 0 });
   };
   const endIntro = useCallback(() => setPhase((p) => (p === 'intro' ? 'game' : p)), []);
   const rematch = () => {

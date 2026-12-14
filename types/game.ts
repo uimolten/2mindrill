@@ -11,6 +11,10 @@ export interface Player {
   rushYardsPerAtt: number; // e.g. 5.1 (RB)
   catchPct: number;        // e.g. 72.5 (WR/TE)
   avatarUrl?: string;
+  /** From the season roster: jersey number, height (inches), weight (pounds). */
+  jerseyNumber?: number;
+  heightIn?: number;
+  weightLb?: number;
   accolades?: string;
   /** 50-99 overall rating, computed from percentile rank within position. */
   ovr?: number;
