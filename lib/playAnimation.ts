@@ -28,6 +28,24 @@ export interface PlayScript {
   carrierId: string | null; // who has the ball at the end
   cameraFrom: number; // yard line the camera starts on
   cameraTo: number; // yard line the camera ends on
+  /** Normalized times of the moments the 3D field animates (snap is t = 0). */
+  events: PlayEvents;
+}
+
+export interface PlayEvents {
+  playType: 'RUN' | 'PASS';
+  /** QB hands the ball to the RB. */
+  handoffT?: number;
+  /** QB releases the pass. */
+  releaseT?: number;
+  /** Ball reaches the target (caught or not). */
+  catchT?: number;
+  /** Receiver the pass was thrown to. */
+  targetId?: string;
+  complete: boolean;
+  /** Ball carrier is brought down; absent on touchdowns and incompletions. */
+  tackleT?: number;
+  touchdown: boolean;
 }
 
 export const OFFENSE = ['lt', 'lg', 'c', 'rg', 'rt', 'te', 'wr1', 'wr2', 'qb', 'rb'] as const;
@@ -103,6 +121,7 @@ export function buildPlayScript(play: PlayResult): PlayScript {
   let carrierId: string | null = null;
   let ball: Waypoint[] = [{ t: 0, x: S, y: 0, z: 0.2 }];
   let tackleAt: { x: number; y: number; t: number } = { x: F, y: 0, t: 1 };
+  const events: PlayEvents = { playType: play.playType, complete: play.playType === 'RUN' || play.isComplete, touchdown: play.isTouchdown };
 
   // Offensive line: fire out (or get driven back on a loss)
   (['lt', 'lg', 'c', 'rg', 'rt'] as const).forEach((id, i) => {
@@ -113,6 +132,7 @@ export function buildPlayScript(play: PlayResult): PlayScript {
 
   if (play.playType === 'RUN') {
     carrierId = 'rb';
+    events.handoffT = 0.16;
     const cutY = jitter(seed, 1, 3);
     push('qb', { t: 0.16, x: S - 5.4, y: 0.7 }, { t: 0.4, x: S - 6.5, y: -1.5 }, { t: 1, x: S - 6.5, y: -1.5 });
     if (G < 0) {
@@ -143,6 +163,9 @@ export function buildPlayScript(play: PlayResult): PlayScript {
       if (id !== slot) push(id, { t: 1, x: r.pts[r.pts.length - 1].x + 2, y: r.catchY * 0.95 });
     });
     const catchY = routes[slot](catchX - S).catchY;
+    events.releaseT = 0.42;
+    events.catchT = catchT;
+    events.targetId = slot;
     push('qb', { t: 0.28, x: S - 7.5, y: 0 }, { t: 0.42, x: S - 7, y: 0.3 }, { t: 1, x: S - 6.6, y: 0.6 });
     push('rb', { t: 0.35, x: S - 5, y: 4.5 }, { t: 1, x: S - 3, y: 6 });
     const release = { t: 0.42, x: S - 7, y: 0.3, z: 2 };
@@ -191,6 +214,8 @@ export function buildPlayScript(play: PlayResult): PlayScript {
     toTrack('ball', 'ball', ball),
   ];
 
+  if (carrierId && !play.isTouchdown) events.tackleT = tackleAt.t;
+
   const deep = play.playType === 'PASS' && Math.abs(F - S) > 20;
   return {
     duration: play.isHailMary ? 3.4 : play.playType === 'RUN' ? 2.3 : deep ? 3.1 : 2.7,
@@ -198,5 +223,6 @@ export function buildPlayScript(play: PlayResult): PlayScript {
     carrierId,
     cameraFrom: S,
     cameraTo: play.isComplete || play.playType === 'RUN' ? F : S,
+    events,
   };
 }

@@ -4,7 +4,7 @@
 
 Down 17–21, two minutes left, ball on your own 25. Draft five real player-seasons, then call plays against one of the great NFL defenses of the last 25 years and try to score before the clock runs out.
 
-It looks and plays like a TV broadcast: a 3D field with all 22 players animated on every snap, a live scorebug, play cards with drawn routes, and a booth calling the action. Underneath, every snap is a seeded probability model, and the game uses that model to show your live win probability and to power an AI offensive coordinator you can ask for advice.
+It looks and plays like a football video game: a three.js stadium seen from behind the offense, 22 modeled players in the uniforms their teams wore that season, a camera that follows the ball, a live scorebug, play cards with drawn routes, and a booth calling the action. Underneath, every snap is a seeded probability model, and the game uses that model to show your live win probability and to power an AI offensive coordinator you can ask for advice.
 
 ## How it plays
 
@@ -16,6 +16,8 @@ It looks and plays like a TV broadcast: a 3D field with all 22 players animated 
 ## The simulation
 
 **Plays.** Run yards are normally distributed around the back's yards per carry, scaled by the defense (Box-Muller transform). A pass is completed with probability `((QB cmp% + receiver catch%) / 2) × pass D`, and a completion gains yards around the QB's yards per completion. Runs and catches burn 20–28 and 12–18 seconds; incompletions stop the clock after 5.
+
+**The 3D field.** Built with three.js, no model files. Each player is modeled in code (helmet and facemask, shoulder pads, numbered jersey, pants, socks, cleats) on a joint hierarchy, sized by his listed height and weight, and dressed in his team's colors for that season (`lib/three/uniforms.ts` covers 32 teams, including uniform changes such as Denver's navy era and the Rams' move from navy and gold to royal and sol). Jersey numbers, heights and weights come from the nflverse season rosters. The engine's play result becomes keyframes for all 22 players; every frame, the scene samples those tracks, works out each player's speed and heading, and blends procedural animation: stances, a run cycle whose stride and lean scale with speed, backpedals, blocks, the QB's dropback and throw, the catch, dives and tackles, and a touchdown celebration. The ball moves from snap to hand to a parabolic pass to the catch. Phones get a lighter crowd and smaller shadow maps, and the old 2D field remains as a fallback where WebGL isn't available.
 
 **Seeded randomness.** The engine never calls `Math.random` directly; every function takes an `rng` (mulberry32). That makes plays reproducible, which the tests, the daily drill and the simulator all rely on.
 
@@ -41,7 +43,7 @@ Both features are optional. Without `GEMINI_API_KEY` the game runs fully offline
 | | |
 |---|---|
 | App | Next.js 14 (App Router), React 18, TypeScript |
-| UI | Tailwind, Framer Motion, CSS 3D transforms, Web Audio (procedural sounds) |
+| UI | Tailwind, Framer Motion, three.js (WebGL field, procedural players and animation), Web Audio (procedural sounds) |
 | Simulation | Pure TypeScript engine with an injected seeded RNG; Monte Carlo in a Web Worker |
 | AI | Gemini API via `@google/genai`: streaming, function calling, Zod validation |
 | Quality | Vitest (engine, simulation, ratings, animation, AI schemas), ESLint, GitHub Actions CI |
@@ -59,6 +61,7 @@ lib/
   simulation.ts            Monte Carlo win probability
   simulation.worker.ts     runs it off the main thread
   playAnimation.ts         turns a play result into keyframes for 22 players
+  three/                   3D field: stadium, player model, poses, uniforms, choreography
   ai/                      prompts, schemas, coordinator tools
 tests/                     vitest suites
 ```
@@ -81,4 +84,4 @@ npm run build
 
 ## Data
 
-Player seasons come from nflverse data, processed by `scripts/build_full_dataset.py`. Player data and images belong to their respective owners; this project is for education and entertainment.
+Player seasons come from nflverse data, processed by `scripts/build_full_dataset.py`; `lib/data/add_roster_details.js` adds jersey numbers, heights and weights from the nflverse season rosters. Uniforms use team colors only, with no logos. Player data and images belong to their respective owners; this project is for education and entertainment.
