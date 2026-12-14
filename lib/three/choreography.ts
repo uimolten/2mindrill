@@ -15,8 +15,10 @@ export const ROLES: Record<Id, Role> = {
   de1: 'DL', dt1: 'DL', dt2: 'DL', de2: 'DL', lb1: 'LB', lb2: 'LB', lb3: 'LB', cb1: 'DB', cb2: 'DB', s1: 'DB', s2: 'DB',
 };
 
-/** Normalized time the snap reaches the QB in the shotgun. */
+/** Normalized time the snap reaches the QB in the shotgun, on a play of the shortest length. */
 export const SNAP_END = 0.065;
+/** Seconds the snap takes to reach the QB. */
+const SNAP_SECS = 0.15;
 
 /**
  * Who has the ball at normalized time t: a player id, 'flight' for a pass in the
@@ -25,7 +27,7 @@ export const SNAP_END = 0.065;
  */
 export function ballHolder(script: PlayScript, t: number): Id | 'flight' | 'track' {
   const e = script.events;
-  if (t < SNAP_END) return 'track';
+  if (t < Math.min(SNAP_END, SNAP_SECS / script.duration)) return 'track';
   if (e.playType === 'RUN') return t < (e.handoffT ?? 0.16) ? 'qb' : 'rb';
   if (e.releaseT === undefined || e.catchT === undefined || !e.targetId) return 'qb';
   if (t < e.releaseT) return 'qb';
