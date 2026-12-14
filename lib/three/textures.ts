@@ -100,6 +100,63 @@ export function numberDecalTexture(u: Uniform, number: number | undefined, name?
   return t;
 }
 
+/**
+ * Jersey texture for the Blender-built player (public/models/player.glb). Its UV
+ * layout, set in scripts/blender/build_player.py:
+ * - torso and pads: v from 0.25 (waist) to 1 (collar), u around the body with the
+ *   chest at u = 0.25, the back at u = 0.75 and the seam on the right side;
+ * - sleeves: a strip at v 0 to 0.2, with the outside of the arm at u = 0.5.
+ * glTF UVs start at the top left, so the canvas is not flipped (flipY = false)
+ * and canvas y = (1 - v) * height.
+ */
+export function gltfJerseyTexture(u: Uniform, number: number | undefined, name: string | undefined): THREE.CanvasTexture {
+  const W = 1024;
+  const H = 512;
+  const [c, ctx] = canvas(W, H);
+  const y = (v: number) => (1 - v) * H;
+  ctx.fillStyle = u.jersey;
+  ctx.fillRect(0, 0, W, H);
+  knit(ctx, W, H, 0.07);
+  // Darker side panels under the arms (u = 0 / 1 on the right, 0.5 on the left)
+  ctx.globalAlpha = 0.22;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, 40, y(0.25));
+  ctx.fillRect(W / 2 - 40, 0, 80, y(0.25));
+  ctx.fillRect(W - 40, 0, 40, y(0.25));
+  ctx.globalAlpha = 1;
+  // Collar trim and sleeve cuff stripes
+  ctx.fillStyle = u.trim;
+  ctx.fillRect(0, 0, W, 6);
+  ctx.fillRect(0, y(0.07), W, 7);
+  ctx.fillRect(0, y(0.045), W, 4);
+  if (number !== undefined) {
+    const font = appFont('--font-cond', '"Arial Narrow", sans-serif');
+    const text = String(number);
+    // Chest and back
+    drawNumber(ctx, text, W * 0.25, y(0.64), 190, u, font);
+    drawNumber(ctx, text, W * 0.75, y(0.62), 205, u, font);
+    // Sleeves: the strip is stretched around the arm, so squash the glyphs to match
+    ctx.save();
+    ctx.translate(W * 0.5, y(0.125));
+    ctx.scale(3.6, 1);
+    drawNumber(ctx, text, 0, 0, 44, u, font);
+    ctx.restore();
+  }
+  if (name) {
+    ctx.font = `700 40px ${appFont('--font-cond', 'sans-serif')}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = u.number;
+    ctx.fillText(name.toUpperCase(), W * 0.75, y(0.875), 250);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.flipY = false;
+  t.wrapS = THREE.RepeatWrapping;
+  t.anisotropy = 4;
+  return t;
+}
+
 /** Shoulder numbers on the pads (TV numbers). */
 export function sleeveTexture(u: Uniform, number: number | undefined): THREE.CanvasTexture {
   const [c, ctx] = canvas(256, 128);

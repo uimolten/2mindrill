@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { DEFENSE, OFFENSE, buildPlayScript, sampleTrack } from '@/lib/playAnimation';
+import { DEFENSE, OFFENSE, PlayScript, buildPlayScript, sampleTrack } from '@/lib/playAnimation';
+import { ROLES, pickTackler } from '@/lib/three/choreography';
 import { processPlay } from '@/lib/gameEngine';
+import type { PlayResult } from '@/types/game';
 import { mulberry32 } from '@/lib/rng';
 import { draft, live } from './fixtures';
 
@@ -33,5 +35,128 @@ describe('sampleTrack', () => {
     expect(sampleTrack(track, 0.5)).toEqual({ x: 5, y: 10, z: 0 });
     expect(sampleTrack(track, -1).x).toBe(0);
     expect(sampleTrack(track, 2).x).toBe(10);
+  });
+});
+
+const play = (over: Partial<PlayResult>): PlayResult => ({
+  playType: 'PASS',
+  targetSlot: 'WR1',
+  startFieldPosition: 30,
+  targetPlayerName: 'Test',
+  yardsGained: 12,
+  isComplete: true,
+  timeElapsedSeconds: 6,
+  isTouchdown: false,
+  isFirstDown: true,
+  isTurnoverOnDowns: false,
+  description: '',
+  callIntensity: 'MEDIUM',
+  ...over,
+});
+
+const track = (s: PlayScript, id: string) => s.tracks.find((t) => t.id === id)!;
+const at = (s: PlayScript, id: string, t: number) => sampleTrack(track(s, id), t);
+const dist = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y);
+
+/** Fastest speed (yd/s) between consecutive keyframes of a track. */
+const topSpeed = (s: PlayScript, id: string) => {
+  const tr = track(s, id);
+  let m = 0;
+  for (let i = 1; i < tr.times.length; i++) {
+    const dt = (tr.times[i] - tr.times[i - 1]) * s.duration;
+    if (dt > 1e-9) m = Math.max(m, Math.hypot(tr.xs[i] - tr.xs[i - 1], tr.ys[i] - tr.ys[i - 1]) / dt);
+  }
+  return m;
+};
+
+/** A spread of engine plays: runs and passes to every slot from all over the field. */
+const enginePlays = () => {
+  const slots = ['WR1', 'WR2', 'TE'] as const;
+  return Array.from({ length: 240 }, (_, s) => processPlay(live({ fieldPosition: 20 + (s % 60) }), draft(), s % 3 ? 'PASS' : 'RUN', slots[Math.floor(s / 3) % 3], mulberry32(s)).lastPlay);
+};
+const fixtures = [
+  play({ playType: 'RUN', targetSlot: 'RB', yardsGained: 4 }),
+  play({ playType: 'RUN', targetSlot: 'RB', yardsGained: -3 }),
+  play({ playType: 'RUN', targetSlot: 'RB', yardsGained: 40 }),
+  play({ playType: 'RUN', targetSlot: 'RB', startFieldPosition: 80, isTouchdown: true, yardsGained: 20 }),
+  play({}),
+  play({ targetSlot: 'WR2', yardsGained: 35 }),
+  play({ targetSlot: 'TE', yardsGained: 8 }),
+  play({ isComplete: false, yardsGained: 0 }),
+  play({ isHailMary: true, startFieldPosition: 50, isTouchdown: true, yardsGained: 50 }),
+];
+const CAP: Record<string, number> = { DL: 6.5, LB: 7.5, DB: 8.5 };
+
+describe('defensive pursuit', () => {
+  const scripts = [...enginePlays(), ...fixtures].map(buildPlayScript);
+
+  it('never moves a defender faster than a real player can run', () => {
+    for (const s of scripts) {
+      const over = DEFENSE.filter((id) => topSpeed(s, id) > CAP[ROLES[id]] + 0.05);
+      DEFENSE.forEach((id) => expect(topSpeed(s, id)).toBeLessThan(9.5));
+      // Only the man making the tackle may find a little extra in his last strides
+      expect(over.length).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('never moves the ball carrier faster than ~9.5 yd/s', () => {
+    for (const s of scripts) if (s.carrierId && s.duration < 8) expect(topSpeed(s, s.carrierId)).toBeLessThan(9.5);
+  });
+
+  it('puts the tackler on the ball carrier at the tackle', () => {
+    let tackles = 0;
+    for (const s of scripts) {
+      const id = pickTackler(s);
+      if (!id) continue;
+      tackles++;
+      expect(dist(at(s, id, s.events.tackleT!), at(s, s.carrierId!, s.events.tackleT!))).toBeLessThan(1.5);
+    }
+    expect(tackles).toBeGreaterThan(50);
+  });
+
+  it('leaves most of the defense trailing on a long run or a touchdown', () => {
+    for (const p of [play({ playType: 'RUN', targetSlot: 'RB', yardsGained: 40 }), play({ isTouchdown: true, yardsGained: 70 }), fixtures[3]]) {
+      const s = buildPlayScript(p);
+      const c = at(s, s.carrierId!, 1);
+      const d = DEFENSE.map((id) => dist(at(s, id, 1), c));
+      expect(d.filter((x) => x < 3).length).toBeLessThanOrEqual(3);
+      expect(d.filter((x) => x > 10).length).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it('keeps everyone in their assignment until the ball is thrown', () => {
+    const s = buildPlayScript(play({}));
+    const S = 30;
+    const t = s.events.releaseT!;
+    (['de1', 'dt1', 'dt2', 'de2'] as const).forEach((id) => {
+      // Engaged with the line: a yard or two of push, nowhere near the QB
+      expect(at(s, id, t).x).toBeGreaterThan(S - 3);
+      expect(at(s, id, t).x).toBeLessThan(S + 1.5);
+    });
+    (['lb1', 'lb2', 'lb3'] as const).forEach((id) => expect(at(s, id, t).x).toBeGreaterThan(S + 4));
+    (['s1', 's2'] as const).forEach((id) => expect(at(s, id, t).x).toBeGreaterThan(S + 12));
+    expect(dist(at(s, 'cb1', t), at(s, 'wr1', t))).toBeLessThan(5);
+    expect(dist(at(s, 'cb2', t), at(s, 'wr2', t))).toBeLessThan(5);
+  });
+});
+
+describe('play timing', () => {
+  it('keeps the classic timing on short plays', () => {
+    expect(buildPlayScript(play({ playType: 'RUN', targetSlot: 'RB', yardsGained: 4 })).duration).toBeCloseTo(2.3);
+    expect(buildPlayScript(play({ targetSlot: 'TE', yardsGained: 8 })).duration).toBeCloseTo(2.7);
+  });
+
+  it('stretches long plays instead of speeding up the ball carrier', () => {
+    const run = buildPlayScript(play({ playType: 'RUN', targetSlot: 'RB', yardsGained: 40 }));
+    expect(run.duration).toBeGreaterThan(5);
+    expect(run.duration).toBeLessThanOrEqual(8);
+    // The handoff still happens at the same moment after the snap
+    expect(run.events.handoffT! * run.duration).toBeCloseTo(0.16 * 2.3, 1);
+    const deep = buildPlayScript(play({ yardsGained: 35 }));
+    expect(deep.events.releaseT! * deep.duration).toBeGreaterThan(1.1);
+    expect(deep.events.catchT! * deep.duration - deep.events.releaseT! * deep.duration).toBeGreaterThan(0.8);
+    for (const p of [play({ isTouchdown: true, yardsGained: 99, startFieldPosition: 5, playType: 'RUN', targetSlot: 'RB' })]) {
+      expect(buildPlayScript(p).duration).toBeLessThanOrEqual(8);
+    }
   });
 });

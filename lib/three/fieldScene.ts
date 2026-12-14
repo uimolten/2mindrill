@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { Defense, DraftState, Player } from '@/types/game';
 import { DEFENSE, OFFENSE, PlayScript, SpriteId, Track, formation, sampleTrack } from '@/lib/playAnimation';
-import { PlayerModel, Pose } from './player';
+import { PlayerLook, PlayerModel, Pose } from './player';
+import { CATCH_REACH, ClipName, GltfPlayer, THROW_RELEASE, loadPlayerAsset } from './gltfPlayer';
 import * as P from './poses';
 import { Stadium, W } from './stadium';
 import { HOUSE_UNIFORM, roadUniform, uniformFor } from './uniforms';
@@ -15,7 +16,11 @@ interface Actor {
   id: Id;
   role: Role;
   offense: boolean;
-  model: PlayerModel;
+  /** What the player looks like: the procedural model, or the Blender model once it loads. */
+  model: PlayerModel | GltfPlayer;
+  /** Set when the Blender model is in use; it plays clips instead of procedural poses. */
+  gltf: GltfPlayer | null;
+  look: PlayerLook;
   pos: THREE.Vector2;
   vel: THREE.Vector2;
   yaw: number;
@@ -54,8 +59,9 @@ export function webglAvailable(): boolean {
 /**
  * The 3D broadcast view: stadium, 22 players and the ball, driven by the same
  * PlayScript keyframes as the 2D view. Each frame it samples every player's track,
- * derives speed and heading, picks a pose (stance, gait, block, throw, catch, tackle)
- * and eases the rig toward it, so motion follows the play without baked animation clips.
+ * derives speed and heading, and picks what each player is doing (stance, gait, block,
+ * throw, catch, tackle). The Blender model (public/models/player.glb) plays the matching
+ * animation clip; until it loads, or if it fails, the procedural rig eases toward a pose.
  */
 export class FieldScene {
   private readonly renderer: THREE.WebGLRenderer;
@@ -70,6 +76,7 @@ export class FieldScene {
   private readonly camLook = new THREE.Vector3();
   private raf = 0;
   private time = 0;
+  private disposed = false;
 
   private mode: Mode = 'pre';
   private state: FieldState;
@@ -144,6 +151,31 @@ export class FieldScene {
 
     this.resize();
     if (autoplay) this.loop();
+    void this.useModelFile();
+  }
+
+  /**
+   * Swaps the procedural players for the Blender model once its file loads. Until
+   * then, and for good if it fails, the procedural players stay on the field.
+   */
+  private async useModelFile() {
+    const asset = await loadPlayerAsset();
+    if (!asset || this.disposed) return;
+    this.actors.forEach((a) => {
+      let next: GltfPlayer;
+      try {
+        next = new GltfPlayer(asset, a.look);
+      } catch (err) {
+        console.warn('Player model could not be dressed, keeping the procedural player', err);
+        return;
+      }
+      this.scene.remove(a.model.root);
+      a.model.dispose();
+      a.model = next;
+      a.gltf = next;
+      this.scene.add(next.root);
+      next.play(this.stanceClip(a), { fade: 0 });
+    });
   }
 
   /** Advances the simulation by fixed steps and renders once (tests and tooling). */
@@ -181,7 +213,7 @@ export class FieldScene {
       const player = draftKey ? (draft[draftKey] as Player | null) : null;
       const big = role === 'OL' || role === 'C' || role === 'DL';
       const uniform = offense ? (player ? uniformFor(player.team, player.year) : qbTeam) : defUniform;
-      const model = new PlayerModel({
+      const look: PlayerLook = {
         uniform,
         number: player?.jerseyNumber ?? (offense ? lineNumbers[OFFENSE.indexOf(id as (typeof OFFENSE)[number])] : defNumbers[id]),
         name: player?.name,
@@ -189,8 +221,9 @@ export class FieldScene {
         weightLb: player?.weightLb,
         big,
         seed: seed++ * 7919,
-      });
-      const actor: Actor = { id, role, offense, model, pos: new THREE.Vector2(), vel: new THREE.Vector2(), yaw: offense ? Math.PI : 0, phase: seed, pose: P.STAND, seed };
+      };
+      const model = new PlayerModel(look);
+      const actor: Actor = { id, role, offense, model, gltf: null, look, pos: new THREE.Vector2(), vel: new THREE.Vector2(), yaw: offense ? Math.PI : 0, phase: seed, pose: P.STAND, seed };
       if (player) {
         const tex = nameTagTexture(player.name.split(' ').slice(-1)[0], player.jerseyNumber);
         const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true, toneMapped: false }));
@@ -212,6 +245,7 @@ export class FieldScene {
       a.yaw = a.offense ? Math.PI : 0;
       a.pose = this.stance(a);
       a.model.body.rotation.set(0, 0, 0);
+      a.gltf?.play(this.stanceClip(a), { fade: 0 });
     });
     this.tackler = null;
     this.releaseFrom = null;
@@ -235,6 +269,24 @@ export class FieldScene {
         return P.stance2(0.36);
       default:
         return P.stance2(0.28);
+    }
+  }
+
+  /** Pre-snap clip for the Blender model, matching stance(). */
+  private stanceClip(a: Actor): ClipName {
+    switch (a.role) {
+      case 'OL':
+      case 'DL':
+      case 'TE':
+        return 'stance_3pt';
+      case 'C':
+        return 'stance_center';
+      case 'QB':
+        return 'qb_shotgun';
+      case 'RB':
+        return 'stance_rb';
+      default:
+        return 'stance_2pt';
     }
   }
 
@@ -356,55 +408,97 @@ export class FieldScene {
     let pose: Pose;
     let fall = 0;
     let crouch = 0;
-    const isCarrier = script && ballHolder(script, t) === a.id && t > 0.08;
+    // Clip for the Blender model, chosen by the same logic as the procedural pose
+    let clip: ClipName;
+    let rate: number | undefined;
+    const gaitRate = speed / cycle;
+    // Timings below are in seconds: play length now grows with the yards covered
     const secs = (x: number) => (script ? x * script.duration : 0);
     const since = (x: number | undefined) => (x === undefined ? -1 : secs(t - x));
+    const isCarrier = script && ballHolder(script, t) === a.id && secs(t) > 0.2;
 
     if (this.mode === 'pre') {
+      clip = this.stanceClip(a);
       pose = this.stance(a);
       // Breathing and small shifts while set
       const b = Math.sin(this.time * 2.1 + a.seed) * 0.025;
       pose = { ...pose, spine: [(pose.spine?.[0] ?? 0) + b, 0, 0] };
     } else {
       const lineman = a.role === 'OL' || a.role === 'C' || a.role === 'DL';
-      const engaged = lineman && t < (e?.playType === 'RUN' ? 0.55 : 0.8) && this.nearestOpponent(a) < 1.6;
-      if (t < 0.03 && a.id !== 'qb') pose = this.stance(a);
-      else if (engaged) pose = P.blockPose(this.time * 9 + a.seed, a.offense === (e?.playType === 'RUN') ? 1 : 0.4);
-      else if (backpedal) pose = P.backpedalPose(a.phase, Math.min(1, speed / 5), a.role === 'OL' || a.role === 'C' ? 0.8 : 0.5);
-      else if (speed < 0.7) pose = t > 1.05 ? (a.offense ? P.STAND : P.HANDS_ON_HIPS) : P.blend(P.STAND, P.stance2(0.3), 0.6);
-      else pose = P.runPose(a.phase, k);
+      const engageFor = e?.playType === 'RUN' ? 1.3 : Math.max(2.2, secs(e?.releaseT ?? 0) + 0.3);
+      const engaged = lineman && secs(t) < engageFor && this.nearestOpponent(a) < 1.6;
+      if (secs(t) < 0.08 && a.id !== 'qb') {
+        pose = this.stance(a);
+        clip = this.stanceClip(a);
+      } else if (engaged) {
+        pose = P.blockPose(this.time * 9 + a.seed, a.offense === (e?.playType === 'RUN') ? 1 : 0.4);
+        clip = 'block';
+        rate = 9 / (Math.PI * 2);
+      } else if (backpedal) {
+        pose = P.backpedalPose(a.phase, Math.min(1, speed / 5), a.role === 'OL' || a.role === 'C' ? 0.8 : 0.5);
+        clip = a.role === 'OL' || a.role === 'C' ? 'pass_set' : 'backpedal';
+        rate = gaitRate;
+      } else if (speed < 0.7) {
+        pose = t > 1.05 ? (a.offense ? P.STAND : P.HANDS_ON_HIPS) : P.blend(P.STAND, P.stance2(0.3), 0.6);
+        clip = t > 1.05 ? (a.offense ? 'idle' : 'hands_on_hips') : 'stance_2pt';
+      } else {
+        pose = P.runPose(a.phase, k);
+        clip = k < 0.3 ? 'jog' : 'run';
+        rate = gaitRate;
+      }
 
       // Upper-body actions
       if (a.id === 'qb' && e) {
         if (e.playType === 'PASS' && e.releaseT !== undefined) {
-          const u = (t - (e.releaseT - 0.1)) / 0.14;
+          const u = (since(e.releaseT) + 0.27) / 0.38;
           pose = P.overlay(pose, u < 0 ? P.QB_HOLD : P.throwPose(Math.min(1, u * 0.8 + 0.05)), 1);
+          // The clip's release frame lands on the release moment
+          const throwFor = since(e.releaseT) + THROW_RELEASE;
+          if (throwFor >= 0 && throwFor < 1.6) {
+            clip = 'throw';
+            rate = undefined;
+          } else if (throwFor < 0 && speed < 0.7) clip = 'qb_hold';
           if (u >= 0 && u < 1.6) wantYaw = Math.atan2((this.targetPoint()?.y ?? 0) - a.pos.y, -((this.targetPoint()?.x ?? a.pos.x + 10) - a.pos.x));
         } else if (e.handoffT !== undefined) {
-          const u = (t - (e.handoffT - 0.08)) / 0.12;
-          if (u < 1) pose = P.overlay(pose, P.QB_HOLD, 1);
+          const u = (since(e.handoffT) + 0.18) / 0.28;
+          if (u < 1) {
+            pose = P.overlay(pose, P.QB_HOLD, 1);
+            if (speed < 0.7) clip = 'qb_hold';
+          }
           else if (u < 1.8) pose = P.overlay(pose, { shL: [-1.2, 0, 0.6], elL: [-0.3, 0, 0] }, 1);
         }
       }
-      if (isCarrier && a.id !== 'qb') pose = P.overlay(pose, P.CARRY_TUCK, 1);
-      if (e?.targetId === a.id && e.catchT !== undefined && t > e.catchT - 0.14 && t < e.catchT + 0.05) pose = P.overlay(pose, P.CATCH_REACH, 1);
+      if (isCarrier && a.id !== 'qb') {
+        pose = P.overlay(pose, P.CARRY_TUCK, 1);
+        if (clip === 'run' || clip === 'jog') clip = 'run_carry';
+      }
+      if (e?.targetId === a.id && e.catchT !== undefined && since(e.catchT) > -0.38 && since(e.catchT) < 0.14) pose = P.overlay(pose, P.CATCH_REACH, 1);
+      if (e?.targetId === a.id && e.catchT !== undefined && since(e.catchT) > -CATCH_REACH && since(e.catchT) < 0.25) {
+        clip = 'catch';
+        rate = undefined;
+      }
       if (e?.targetId === a.id && !e.complete && e.catchT !== undefined && since(e.catchT) > 0) {
         // Ball just out of reach: lay out for it
         fall = Math.min(1, since(e.catchT) / 0.45) * 0.85;
         if (fall > 0.2) pose = P.blend(pose, P.DIVE, Math.min(1, fall * 1.4));
+        clip = 'dive';
       }
       if (a.role === 'DL' && e?.playType === 'PASS' && e.releaseT && t > e.releaseT - 0.06 && t < e.releaseT + 0.12) pose = P.overlay(pose, P.RUSH_HANDS, 1);
 
       // Tackle: carrier goes down, the tackler dives
       if (e?.tackleT !== undefined && script) {
         if (isCarrier || (t > 1 && a.id === script.carrierId)) {
-          fall = fallProgress(since(e.tackleT - 0.06));
-          if (fall > 0) pose = P.blend(pose, P.DOWN, Math.min(1, fall * 1.3));
+          fall = fallProgress(since(e.tackleT) + 0.15);
+          if (fall > 0) {
+            pose = P.blend(pose, P.DOWN, Math.min(1, fall * 1.3));
+            clip = 'fall';
+          }
         } else if (a.id === this.tackler) {
-          const dive = fallProgress(since(e.tackleT - 0.09));
+          const dive = fallProgress(since(e.tackleT) + 0.22);
           if (dive > 0) {
             pose = P.blend(P.overlay(pose, P.TACKLE_WRAP, 1), P.DOWN, Math.min(1, dive * 1.1));
             fall = dive * 0.95;
+            clip = 'tackle';
             const c = this.actors.get(script.carrierId as Id);
             if (c) wantYaw = Math.atan2(c.pos.y - a.pos.y, -(c.pos.x - a.pos.x));
           }
@@ -414,13 +508,21 @@ export class FieldScene {
       if (e?.touchdown && script && a.id === script.carrierId && a.pos.x >= 100.5) {
         pose = P.overlay(pose, P.CELEBRATE, 1);
         crouch = -Math.max(0, Math.sin(this.time * 9)) * 0.12;
+        clip = 'celebrate';
+        rate = 9 / (Math.PI * 2);
       }
     }
 
     a.yaw = angleLerp(a.yaw, wantYaw, damp(this.mode === 'pre' ? 30 : 9, dt));
-    a.pose = P.blend(a.pose, pose, damp(fall > 0 ? 9 : 15, dt));
-    a.model.applyPose(a.pose, { crouch });
-    a.model.body.rotation.x += (fall * 1.42 - a.model.body.rotation.x) * damp(10, dt);
+    if (a.gltf) {
+      // Clips carry the whole motion, falls included
+      a.gltf.play(clip, { cyclesPerSecond: rate });
+      a.gltf.update(dt);
+    } else {
+      a.pose = P.blend(a.pose, pose, damp(fall > 0 ? 9 : 15, dt));
+      (a.model as PlayerModel).applyPose(a.pose, { crouch });
+      a.model.body.rotation.x += (fall * 1.42 - a.model.body.rotation.x) * damp(10, dt);
+    }
     a.model.root.position.copy(W(a.pos.x, a.pos.y, 0));
     a.model.root.rotation.y = a.yaw;
 
@@ -538,6 +640,7 @@ export class FieldScene {
   }
 
   dispose() {
+    this.disposed = true;
     cancelAnimationFrame(this.raf);
     this.actors.forEach((a) => {
       a.model.dispose();
