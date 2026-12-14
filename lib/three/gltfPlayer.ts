@@ -1,0 +1,216 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { M_TO_YD, PlayerLook } from './player';
+import { gltfJerseyTexture } from './textures';
+
+/**
+ * The Blender-built player (scripts/blender/build_player.py): one skinned mesh and
+ * its animation clips, loaded once and cloned for all 22 players. Each clone gets
+ * its team colors by material name and plays clips through its own AnimationMixer.
+ * If the file is missing or broken, loadPlayerAsset resolves to null and the field
+ * keeps the procedural PlayerModel.
+ */
+
+export const PLAYER_MODEL_URL = '/models/player.glb';
+
+export const CLIPS = [
+  'idle', 'hands_on_hips', 'stance_3pt', 'stance_center', 'stance_2pt', 'stance_rb', 'qb_shotgun', 'qb_hold',
+  'jog', 'run', 'run_carry', 'backpedal', 'pass_set', 'block', 'throw', 'catch', 'dive', 'tackle', 'fall', 'celebrate',
+] as const;
+export type ClipName = (typeof CLIPS)[number];
+
+/** Clips that play once and hold their last frame. */
+const ONE_SHOT = new Set<ClipName>(['throw', 'catch', 'dive', 'tackle', 'fall']);
+/** Stride cycles: switching between them keeps the stride phase. */
+const GAITS = new Set<ClipName>(['jog', 'run', 'run_carry', 'backpedal', 'pass_set']);
+
+/** Seconds into the throw clip when the ball leaves the hand. */
+export const THROW_RELEASE = 0.45;
+/** Seconds into the catch clip when the hands are up for the ball. */
+export const CATCH_REACH = 0.2;
+
+export interface PlayerAsset {
+  scene: THREE.Object3D;
+  clips: Map<ClipName, THREE.AnimationClip>;
+}
+
+let pending: Promise<PlayerAsset | null> | null = null;
+
+/** Loads the shared player model once; null when it cannot be used. */
+export function loadPlayerAsset(url = PLAYER_MODEL_URL): Promise<PlayerAsset | null> {
+  if (!pending) {
+    pending = new GLTFLoader()
+      .loadAsync(url)
+      .then((gltf) => {
+        const clips = new Map<ClipName, THREE.AnimationClip>();
+        for (const c of gltf.animations) clips.set(c.name as ClipName, c);
+        const missing = CLIPS.filter((n) => !clips.has(n));
+        let skinned = false;
+        gltf.scene.traverse((o) => (skinned ||= (o as THREE.SkinnedMesh).isSkinnedMesh === true));
+        if (!skinned || missing.length) throw new Error(`player model is missing ${skinned ? `clips: ${missing.join(', ')}` : 'its skinned mesh'}`);
+        return { scene: gltf.scene, clips };
+      })
+      .catch((err) => {
+        console.warn('Player model failed to load, keeping the procedural players', err);
+        pending = null;
+        return null;
+      });
+  }
+  return pending;
+}
+
+const matCache = new Map<string, THREE.Material>();
+function cached(key: string, make: () => THREE.Material): THREE.Material {
+  let m = matCache.get(key);
+  if (!m) {
+    m = make();
+    matCache.set(key, m);
+  }
+  return m;
+}
+const std = (color: string, roughness: number, metalness = 0) =>
+  cached(`std:${color}:${roughness}:${metalness}`, () => new THREE.MeshStandardMaterial({ color, roughness, metalness }));
+
+function mulberry(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export class GltfPlayer {
+  readonly root = new THREE.Group();
+  readonly body = new THREE.Group();
+  readonly tuckSocket = new THREE.Object3D();
+  readonly handSocket = new THREE.Object3D();
+  readonly scale: number;
+  private readonly mixer: THREE.AnimationMixer;
+  private readonly actions = new Map<ClipName, THREE.AnimationAction>();
+  private readonly jersey: THREE.MeshStandardMaterial;
+  private current: ClipName | null = null;
+
+  constructor(
+    private readonly asset: PlayerAsset,
+    look: PlayerLook,
+  ) {
+    const u = look.uniform;
+    const height = (look.heightIn ?? (look.big ? 77 : 73)) / 74;
+    const weight = look.weightLb ?? (look.big ? 312 : 215);
+    const bulk = Math.min(1.4, Math.max(0.88, (weight / 215) ** 0.62 / height ** 0.5));
+    // The model is built for a 215 lb player; linemen get wider, receivers leaner
+    const girth = 1 + (bulk - 1) * 0.55;
+    this.scale = height * M_TO_YD;
+    this.root.scale.set(this.scale * girth, this.scale, this.scale * (1 + (girth - 1) * 0.7));
+    this.root.add(this.body);
+
+    const model = cloneSkinned(asset.scene);
+    const rnd = mulberry(look.seed);
+    this.jersey = new THREE.MeshStandardMaterial({ map: gltfJerseyTexture(u, look.number, look.name?.split(' ').slice(-1)[0]), roughness: 0.62 });
+    const skin = std(['#7A5236', '#5A3A26', '#A0714F', '#C4926D'][Math.floor(rnd() * 4)], 0.6);
+    const glove = std(rnd() < 0.5 ? '#151515' : rnd() < 0.5 ? '#EDEDED' : u.trim, 0.5);
+    const cleat = std(rnd() < 0.55 ? '#F4F4F4' : '#111111', 0.45);
+    const byName: Record<string, THREE.Material> = {
+      helmet: cached(`helmet:${u.helmet}`, () => new THREE.MeshPhysicalMaterial({ color: u.helmet, roughness: 0.28, metalness: 0.15, clearcoat: 1, clearcoatRoughness: 0.08, side: THREE.DoubleSide })),
+      mask: std(u.mask, 0.35, 0.6),
+      jersey: this.jersey,
+      pants: std(u.pants, 0.55),
+      socks: std(u.socks, 0.75),
+      trim: std(u.trim, 0.6),
+      skin,
+      glove,
+      cleat,
+      tape: std('#F2F2F2', 0.8),
+      dark: std('#161616', 0.85),
+    };
+    model.traverse((o) => {
+      const m = o as THREE.SkinnedMesh;
+      if (!m.isMesh) return;
+      const name = (m.material as THREE.Material).name;
+      if (byName[name]) m.material = byName[name];
+      m.castShadow = name !== 'mask' && name !== 'tape';
+      m.receiveShadow = false;
+      // The bind-pose bounds don't cover a player lying on the turf
+      m.frustumCulled = false;
+    });
+
+    // Ball sockets, placed in the bind pose relative to the chest and right wrist
+    model.updateMatrixWorld(true);
+    this.attach(model, 'chest', this.tuckSocket, new THREE.Vector3(-0.17, 0.12, 0.13), new THREE.Euler(-0.5, 0, 0));
+    this.attach(model, 'wrR', this.handSocket, new THREE.Vector3(0, -0.08, 0.05), new THREE.Euler());
+    this.body.add(model);
+    this.mixer = new THREE.AnimationMixer(model);
+  }
+
+  /** Puts `socket` under a bone at an offset given in model axes from the bone's rest position. */
+  private attach(model: THREE.Object3D, boneName: string, socket: THREE.Object3D, offset: THREE.Vector3, rot: THREE.Euler) {
+    const bone = model.getObjectByName(boneName);
+    if (!bone) {
+      model.add(socket);
+      return;
+    }
+    const at = new THREE.Vector3().setFromMatrixPosition(bone.matrixWorld).add(offset);
+    const want = new THREE.Matrix4().compose(at, new THREE.Quaternion().setFromEuler(rot), new THREE.Vector3(1, 1, 1));
+    const local = new THREE.Matrix4().copy(bone.matrixWorld).invert().multiply(want);
+    local.decompose(socket.position, socket.quaternion, socket.scale);
+    bone.add(socket);
+  }
+
+  private action(name: ClipName): THREE.AnimationAction {
+    let a = this.actions.get(name);
+    if (!a) {
+      a = this.mixer.clipAction(this.asset.clips.get(name)!);
+      if (ONE_SHOT.has(name)) {
+        a.setLoop(THREE.LoopOnce, 1);
+        a.clampWhenFinished = true;
+      }
+      this.actions.set(name, a);
+    }
+    return a;
+  }
+
+  get clip(): ClipName | null {
+    return this.current;
+  }
+
+  /**
+   * Crossfades to a clip. `cyclesPerSecond` sets the playback rate of looping
+   * clips (strides per second for gaits); one-shots play at their authored speed.
+   */
+  play(name: ClipName, opts: { cyclesPerSecond?: number; fade?: number } = {}) {
+    const next = this.action(name);
+    const clip = next.getClip();
+    next.timeScale = opts.cyclesPerSecond !== undefined && !ONE_SHOT.has(name) ? Math.min(3, opts.cyclesPerSecond * clip.duration) : 1;
+    if (name === this.current) return;
+    const prev = this.current ? this.action(this.current) : null;
+    const fade = opts.fade ?? (ONE_SHOT.has(name) ? 0.12 : 0.2);
+    next.reset();
+    if (prev && GAITS.has(name) && this.current && GAITS.has(this.current)) {
+      next.time = (prev.time / prev.getClip().duration) * clip.duration;
+    }
+    next.setEffectiveWeight(1);
+    if (prev && fade > 0) {
+      next.play();
+      prev.crossFadeTo(next, fade, false);
+    } else {
+      this.mixer.stopAllAction();
+      next.play();
+    }
+    this.current = name;
+  }
+
+  update(dt: number) {
+    this.mixer.update(dt);
+  }
+
+  dispose() {
+    this.mixer.stopAllAction();
+    this.mixer.uncacheRoot(this.mixer.getRoot());
+    this.jersey.map?.dispose();
+    this.jersey.dispose();
+  }
+}
