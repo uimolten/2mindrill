@@ -134,8 +134,12 @@ describe('live play', () => {
     };
     const caught = (offY: number) => seeds(80).filter((s) => run('four_verts', s, lead(offY)).o.kind === 'catch').length;
     const onLine = caught(0);
+    const offLine = caught(9);
     expect(onLine).toBeGreaterThan(15);
-    expect(caught(9)).toBeLessThan(onLine / 2);
+    // Tight coverage contests the on-line throws too, so the bound is absolute: a ball well
+    // wide of his line is caught well under one time in six
+    expect(offLine).toBeLessThan(onLine);
+    expect(offLine).toBeLessThan(80 / 6);
   });
 
   it('picks off a good share of throws that land among defenders with no receiver there', () => {
@@ -205,5 +209,37 @@ describe('defensive calls', () => {
     const late = chooseDefense(SEATTLE, live({ clockSeconds: 6 }), mulberry32(1));
     expect(late.coverage).toBe('prevent');
     expect(late.rushers.length).toBe(3);
+  });
+});
+
+describe('coverage and the receiver rating', () => {
+  const withReceivers = (ovr: number): DraftState => {
+    const d = draft({ defense: SEATTLE });
+    return { ...d, wr1: { ...d.wr1!, ovr }, wr2: { ...d.wr2!, ovr }, te: { ...d.te!, ovr } };
+  };
+
+  it('completes more throws to a 95 than to a 72 against the same coverage', () => {
+    const rate = (ovr: number) => seeds(80).filter((s) => run('dagger', s, throwToPrimary, withReceivers(ovr)).o.kind === 'catch').length;
+    expect(rate(95)).toBeGreaterThan(rate(72) * 1.2);
+  });
+
+  it('chases the QB, not the running back, when he keeps it', () => {
+    const p = new LivePlay({ draft: draft({ defense: SEATTLE }), play: playById('inside_zone'), state: live(), seed: 3 });
+    p.snap();
+    // Pull it and run wide left before the mesh
+    for (let i = 0; i < 70; i++) p.step(1 / 60, { move: { x: 0.3, y: -1 } });
+    expect(p.ball.holder).toBe('qb');
+    const qb = p.qb;
+    const rb = p.actors.get('rb')!;
+    let toQb = 0;
+    let toRb = 0;
+    p.actors.forEach((d) => {
+      if (d.offense || d.engaged) return;
+      const sp = Math.hypot(d.vx, d.vy) || 1;
+      const at = (t: { x: number; y: number }) => (d.vx * (t.x - d.x) + d.vy * (t.y - d.y)) / (sp * (Math.hypot(t.x - d.x, t.y - d.y) || 1));
+      if (at(qb) > at(rb)) toQb++;
+      else toRb++;
+    });
+    expect(toQb).toBeGreaterThan(toRb);
   });
 });

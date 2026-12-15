@@ -38,6 +38,11 @@ export type Action =
   | 'fall'
   | 'celebrate';
 
+/** How much a receiver wins his matchup: 0 under 80 overall, about 0.67 at 90, 1.27 at 99. */
+function separation(r: Actor): number {
+  return clamp((r.r.ovr - 80) / 15, 0, 1.3);
+}
+
 export const SIDELINE = 26.67;
 const END_LINE = 110;
 const DT = 1 / 60;
@@ -65,7 +70,8 @@ export interface Actor {
   top: number;
   accel: number;
   /** Ratings this actor plays with, 0-99. */
-  r: { block: number; rush: number; cover: number; tackle: number; catching: number; elusiveness: number; power: number; route: number; mobility: number };
+  /** ovr: the card's 50-99 overall, which decides how often a receiver wins his matchup. */
+  r: { block: number; rush: number; cover: number; tackle: number; catching: number; elusiveness: number; power: number; route: number; mobility: number; ovr: number };
   route: Pt[] | null;
   routeIdx: number;
   settles: boolean;
@@ -83,7 +89,10 @@ export interface Actor {
   pv: Pt;
   /** Ball in the air: where this player is going to make a play on it. */
   ballSpot: Pt | null;
-  /** A receiver keeps running his route until he picks up the flight of the ball. */
+  /**
+   * Ball in the air: a receiver keeps running his route until he picks up its flight;
+   * a defender breaks on it from this time.
+   */
   trackAt: number;
   /** Yards he has to come off his line to get to the ball: the farther, the harder the catch. */
   adjust: number;
@@ -261,10 +270,10 @@ export class LivePlay {
 
   private ratingsFor(id: ActorId, p: Player | null): { speed: number; r: Actor['r'] } {
     const d = this.def;
-    const base = { block: 60, rush: 50, cover: 50, tackle: 60, catching: 50, elusiveness: 55, power: 60, route: 50, mobility: 50 };
+    const base = { block: 60, rush: 50, cover: 50, tackle: 60, catching: 50, elusiveness: 55, power: 60, route: 50, mobility: 50, ovr: 70 };
     if (p) {
       const a = attrs(p);
-      return { speed: a.speed, r: { ...base, catching: a.catching, elusiveness: a.elusiveness, power: a.power, route: a.routeRunning, mobility: a.mobility, block: POS[id] === 'TE' ? 70 : POS[id] === 'RB' ? 62 : 50 } };
+      return { speed: a.speed, r: { ...base, ovr: p.ovr ?? 75, catching: a.catching, elusiveness: a.elusiveness, power: a.power, route: a.routeRunning, mobility: a.mobility, block: POS[id] === 'TE' ? 70 : POS[id] === 'RB' ? 62 : 50 } };
     }
     switch (POS[id]) {
       case 'OL':
@@ -552,6 +561,8 @@ export class LivePlay {
       const s = a.top * m;
       const k = len(input.move.x, input.move.y);
       if (a.id === 'qb' && this.throwAt !== null) return { x: 0, y: 0 };
+      // Moving the QB before the handoff on a run is a keeper: he has the ball, and the defense knows it
+      if (a.id === 'qb' && this.play.type === 'RUN' && !this.handedOff && !this.scrambling) this.keeper();
       return { x: (input.move.x / k) * s, y: (input.move.y / k) * s };
     }
 
@@ -586,7 +597,7 @@ export class LivePlay {
       const path = this.play.runPath!.map(([dx, dy]) => ({ x: this.los + dx, y: dy }));
       if (!this.handedOff) {
         const mesh = path[0];
-        if (t > 0.45 && len(this.qb.x - a.x, this.qb.y - a.y) < 1.9) this.handoff();
+        if (t > 0.45 && !this.scrambling && len(this.qb.x - a.x, this.qb.y - a.y) < 1.9) this.handoff();
         return this.seek(a, mesh, a.top * 0.85, 0.4);
       }
       return this.autoRun(a);
@@ -740,6 +751,15 @@ export class LivePlay {
     return { x: u.x * a.top, y: u.y * a.top };
   }
 
+  /** The QB pulls the ball on a run: every defender switches to him once he sees it. */
+  private keeper() {
+    this.scrambling = true;
+    this.emit('scramble', 'qb');
+    this.actors.forEach((d) => {
+      if (!d.offense) d.reactAt = Math.min(d.reactAt, this.time + 0.15 + this.rng() * 0.25);
+    });
+  }
+
   private handoff() {
     this.handedOff = true;
     this.ball.holder = 'rb';
@@ -762,7 +782,7 @@ export class LivePlay {
     if (h === a) return { x: -a.top, y: a.y > 0 ? -1 : 1 };
 
     // Ball in the air: break on it once he reads the throw
-    if (this.ball.mode === 'air' && t >= this.ballRead + this.reaction(a)) {
+    if (this.ball.mode === 'air' && t >= a.trackAt) {
       if (a.ballSpot) return this.timedSeek(a, a.ballSpot);
       const mark = this.call.marks[id];
       if (mark && this.target === mark) return this.pursue(a, this.actors.get(mark)!);
@@ -771,7 +791,7 @@ export class LivePlay {
     // Someone besides the pocket QB has it: everybody pursues
     if (carrier && (carrier !== qb || this.scrambling) && t >= a.reactAt) return this.pursue(a, carrier);
 
-    if (this.play.type === 'RUN' && !this.handedOff && t >= a.reactAt) return this.pursue(a, this.actors.get('rb')!);
+    if (this.play.type === 'RUN' && !this.handedOff && !this.scrambling && t >= a.reactAt) return this.pursue(a, this.actors.get('rb')!);
 
     // Rushers go after the QB
     if (this.call.rushers.includes(id)) {
@@ -807,16 +827,31 @@ export class LivePlay {
 
   private manCover(a: Actor, m: Actor): Pt {
     // He sees the receiver's moves a beat late: better cover men read them sooner
-    const lag = clamp(0.09 + (m.r.route - a.r.cover) / 300, 0.04, 0.26);
+    // Coverage sticks to ordinary receivers; only the good ones (80+) start to win, and the
+    // elite (90+) get real separation at the break
+    const lag = clamp(0.025 + separation(m) * 0.24 + (m.r.route - a.r.cover) / 600, 0.02, 0.34);
     const k = 1 - Math.exp(-DT / lag);
     a.pv.x += (m.vx - a.pv.x) * k;
     a.pv.y += (m.vy - a.pv.y) * k;
-    // Deep, he stays on top of the receiver; short, he sits just inside him
-    const over = m.x > this.los + 10 ? 1.5 : 0.35;
-    const inside = -Math.sign(m.y) * 0.7;
+    // Deep, he stays on top of the receiver; short, he sits on his hip. Better receivers
+    // force a bigger cushion
+    const sep = separation(m);
+    const over = (m.x > this.los + 10 ? 0.7 : 0.2) + sep * 0.6;
+    const inside = -Math.sign(m.y) * (0.4 + sep * 0.25);
     const target = { x: m.x + over + a.pv.x * 0.2, y: m.y + inside + a.pv.y * 0.2 };
+    // Off the line he gives ground and opens his hips with the release, never stepping up
+    // into a receiver who is running past him
+    if (m.vx > 0.5 && a.x > m.x) target.x = Math.max(target.x, a.x + m.vx * 0.15);
     const w = this.seek(a, target, a.top, 0.35);
-    return { x: w.x + a.pv.x * 0.6, y: w.y + a.pv.y * 0.6 };
+    const out = { x: w.x + a.pv.x * 0.8, y: w.y + a.pv.y * 0.8 };
+    // On top of him, he matches the receiver's speed (plus whatever closes the gap to his
+    // spot) instead of outrunning him, so he sinks with an ordinary receiver's break. A
+    // great route runner sells the stem: the defender reads the break late and overruns it.
+    if (a.x > m.x) {
+      const matched = a.pv.x + (m.x + over - a.x) * 1.5;
+      out.x = Math.min(out.x, Math.max(matched, -a.top));
+    }
+    return out;
   }
 
   private zoneCover(a: Actor, z: [number, number]): Pt {
@@ -828,7 +863,7 @@ export class LivePlay {
     for (const r of this.receivers()) {
       // A deep defender never lets anyone get behind him: past his spot, only the lateral distance counts
       const d = deepZone ? Math.abs(r.y - land.y) + Math.max(0, land.x - r.x) * 0.6 : len(r.x - land.x, r.y - land.y);
-      const radius = deepZone ? 13 : 8;
+      const radius = deepZone ? 13 : 12;
       if (d > radius) continue;
       if (deepZone && r.x < this.los + 8) continue;
       if (d < score) {
@@ -842,9 +877,15 @@ export class LivePlay {
     if (!threat) return this.seek(a, land, a.top * 0.85, 1.5);
     if (deepZone) {
       // Stay on top: deeper than the receiver, shaded to him
-      return this.seek(a, { x: Math.max(land.x - 3, threat.x + 2.5), y: land.y * 0.4 + threat.y * 0.6 }, a.top, 0.6);
+      // Stay on top: a little deeper than the receiver and over him, more so for a great one
+      const cushion = 1.3 + separation(threat) * 1.2;
+      return this.seek(a, { x: Math.max(land.x - 3, threat.x + cushion), y: land.y * 0.2 + threat.y * 0.8 }, a.top, 0.6);
     }
-    return this.seek(a, { x: land.x * 0.35 + threat.x * 0.65, y: land.y * 0.3 + threat.y * 0.7 }, a.top, 0.5);
+    // Underneath, he sits on the receiver in his area: a step deeper and to the inside
+    // Underneath, he sits on the receiver in his area, a step deeper and inside; good
+    // receivers find the soft spot between zone defenders
+    const k = 0.88 - separation(threat) * 0.3;
+    return this.seek(a, { x: land.x * (1 - k) + (threat.x + 1) * k, y: land.y * (1 - k) + (threat.y - Math.sign(threat.y) * 0.6) * k }, a.top, 0.5);
   }
 
   // ---------------------------------------------------------------- blocking
@@ -936,6 +977,18 @@ export class LivePlay {
    * well away from him is out of reach, not something he magically runs under. Defenders
    * break on it after their read, and anyone near enough rallies to it.
    */
+  /**
+   * When a defender breaks on a throw. One who is turned and running with his receiver,
+   * back to the QB, only finds the ball late, off the receiver's eyes and hands.
+   */
+  private breakTime(d: Actor): number {
+    const sp = len(d.vx, d.vy);
+    const tx = this.qb.x - d.x;
+    const ty = this.qb.y - d.y;
+    const facing = sp > 2 ? (d.vx * tx + d.vy * ty) / (sp * (len(tx, ty) || 1)) : 1;
+    return this.reaction(d) + (facing < -0.3 ? 0.32 : 0);
+  }
+
   private assignBallPlays(plan: ThrowPlan) {
     const L = plan.to;
     const arrive = plan.T;
@@ -958,9 +1011,13 @@ export class LivePlay {
       this.target = best.id;
     }
     this.actors.forEach((d) => {
-      if (d.offense || d.engaged || this.call.rushers.includes(d.id as DefId)) return;
-      const miss = this.reachMiss(d, L, arrive, this.reaction(d));
-      if (miss >= 2.5) return;
+      if (d.offense) return;
+      const react = this.breakTime(d);
+      d.trackAt = this.ballRead + react;
+      if (d.engaged || this.call.rushers.includes(d.id as DefId)) return;
+      const miss = this.reachMiss(d, L, arrive, react);
+      // Only a defender who can really get there rallies to the ball
+      if (miss >= 1.6) return;
       // He reads the flight a little wrong: more so on long balls and for weaker cover men
       const err = (0.15 + (100 - d.r.cover) / 130) * Math.min(1.5, 0.4 + arrive * 0.45);
       d.ballSpot = { x: L.x + this.gauss() * err, y: L.y + this.gauss() * err };
@@ -1149,23 +1206,33 @@ export class LivePlay {
     }
     if (rec.a && inBounds) {
       const r = rec.a;
-      let p = 0.5 + r.r.catching / 220;
+      // An open receiver with the ball in his hands catches it 85-92% of the time, by his hands
+      let p = 0.62 + r.r.catching / 300;
       // A bullet is on him sooner but comes in hot
-      if (this.ball.plan?.kind === 'bullet') p *= 0.93;
+      if (this.ball.plan?.kind === 'bullet') p *= 0.95;
       // Scooping one off his shoetops
-      if (this.ball.z < 1.0) p *= 0.85;
-      p *= 1 - Math.max(0, rec.d - 0.7) * 0.32;
-      // A defender draped on him: contested catches go about half the time
+      if (this.ball.z < 1.0) p *= 0.9;
+      p *= 1 - Math.max(0, rec.d - 0.8) * 0.25;
       let tight = Infinity;
+      let draped = 0;
       this.actors.forEach((d) => {
         if (d.offense || d.down || d.engaged || this.call.rushers.includes(d.id as DefId)) return;
-        tight = Math.min(tight, len(d.x - r.x, d.y - r.y));
+        const dist = len(d.x - r.x, d.y - r.y);
+        tight = Math.min(tight, dist);
+        if (dist < 1.6) draped++;
       });
-      // A defender with time to track a deep ball plays it better than one closing on a quick throw
+      // Contested: what's left depends on the receiver. Under 80 overall he rarely wins one,
+      // in the 80s sometimes, and only the 90s go up and take it in a crowd. A defender with
+      // time to track a deep ball plays it better than one closing on a quick throw.
       const deepBall = (this.ball.plan?.T ?? 0) > 1.6;
-      p *= deepBall ? 0.3 + 0.7 * clamp((tight - 0.4) / 2.8, 0, 1) : 0.5 + 0.5 * clamp((tight - 0.4) / 2.2, 0, 1);
+      const room = clamp((tight - 0.4) / (deepBall ? 2.6 : 2.0), 0, 1);
+      const ovr = r.r.ovr;
+      const wins = ovr < 80 ? 0.22 : ovr < 90 ? 0.22 + ((ovr - 80) / 10) * 0.3 : 0.52 + ((Math.min(99, ovr) - 90) / 9) * 0.28;
+      p *= wins + (1 - wins) * room;
+      // Double coverage
+      if (draped >= 2) p *= ovr >= 90 ? 0.75 : 0.45;
       // Having to come well off his line for it (behind him, over his head, wide) makes it harder
-      if (r.id === this.target) p *= 1 - clamp((r.adjust - 2) / 10, 0, 0.55);
+      if (r.id === this.target) p *= 1 - clamp((r.adjust - 2) / 7, 0, 0.7);
       if (this.hitOnThrow) p *= 0.85;
       if (this.rng() < p) return this.catchBy(r);
       if (dfn.a && this.rng() < 0.06 * this.def.ballSkills) return this.intercept(dfn.a);
