@@ -4,20 +4,25 @@
 
 Down 17–21, two minutes left, ball on your own 25. Draft five real player-seasons, then call plays against one of the great NFL defenses of the last 25 years and try to score before the clock runs out.
 
-It looks and plays like a football video game: a three.js stadium seen from behind the offense, 22 modeled players in the uniforms their teams wore that season, a camera that follows the ball, a live scorebug, play cards with drawn routes, and a booth calling the action. Underneath, every snap is a seeded probability model, and the game uses that model to show your live win probability and to power an AI offensive coordinator you can ask for advice.
+It plays like a football video game. You call one of nine plays, snap the ball and play quarterback: move in the pocket with W A S D, aim anywhere on the field with the mouse and click to throw, while the defense rushes, blitzes and covers in real time. It all happens in a three.js stadium with 22 players in the uniforms their teams wore that season. A statistical twin of every play drives your live win probability and an AI offensive coordinator you can ask for advice.
 
 ## How it plays
 
 1. **Draft.** Open a pack for each slot (QB, RB, WR1, WR2, TE) and pick one of three real seasons from 2000–2023. Cards are rated 55–99 by percentile within position.
-2. **Drive.** Pick from four plays: an inside zone run, or a post, deep out or seam to one of your receivers. Each card shows the odds and your win probability if you call it.
-3. **Ask the OC** (press Q). An AI coordinator reads the situation, runs simulations, and recommends a call.
-4. **Daily drill.** `/play?mode=daily` seeds the draft and defense from the date, so everyone gets the same roster options that day.
+2. **Call it.** Nine plays (keys 1–9): inside zone and stretch runs, double slants and quick outs, dagger and comebacks, four verticals and post-dig, and a Hail Mary. Each card draws the routes and shows the odds and your win probability if you call it. You can change the call until the snap.
+3. **Play it.** Space or a click snaps the ball. W A S D moves the QB (or the ball carrier after a handoff or catch), the mouse aims a reticle with the throw's arc, and a click throws there. Yellow rings mark open receivers. Hold it too long and you're sacked.
+4. **Ask the OC** (press Q). An AI coordinator reads the situation, runs simulations, and recommends a call.
+5. **Daily drill.** `/play?mode=daily` seeds the draft and defense from the date, so everyone gets the same roster options that day.
 
 ## The simulation
 
-**Plays.** Run yards are normally distributed around the back's yards per carry, scaled by the defense (Box-Muller transform). A pass is completed with probability `((QB cmp% + receiver catch%) / 2) × pass D`, and a completion gains yards around the QB's yards per completion. Runs and catches burn 20–28 and 12–18 seconds; incompletions stop the clock after 5.
+**Ratings from the real season.** Every rating comes from what the player did that year, not from a video game: QB accuracy from completion rate, completion percentage over expected and interception rate; deep accuracy and arm from yards per attempt, average depth of target and big plays; mobility from rushing per game and how rarely he was sacked; speed from his combine 40 time. Each stat is turned into a z-score against the same position in the same season, so a 2007 number is judged against 2007 (`lib/attributes.ts`, data from nflverse player stats and combine results). Defenses carry their real sacks, interceptions, blitz rate and coverage mix.
 
-**The 3D field.** Built with three.js, no model files. Each player is modeled in code (helmet and facemask, shoulder pads, numbered jersey, pants, socks, cleats) on a joint hierarchy, sized by his listed height and weight, and dressed in his team's colors for that season (`lib/three/uniforms.ts` covers 32 teams, including uniform changes such as Denver's navy era and the Rams' move from navy and gold to royal and sol). Jersey numbers, heights and weights come from the nflverse season rosters. The engine's play result becomes keyframes for all 22 players; every frame, the scene samples those tracks, works out each player's speed and heading, and blends procedural animation: stances, a run cycle whose stride and lean scale with speed, backpedals, blocks, the QB's dropback and throw, the catch, dives and tackles, and a touchdown celebration. The ball moves from snap to hand to a parabolic pass to the catch. Phones get a lighter crowd and smaller shadow maps, and the old 2D field remains as a fallback where WebGL isn't available.
+**The live play** (`lib/live/`). A fixed-step simulation of all 22 players at 60 Hz. Linemen engage and hold their blocks for a time drawn from the blocker-versus-rusher matchup; uncovered linemen climb to linebackers. Receivers run the called routes; defenders play man (reading the receiver's moves a beat late, less so for better cover men) or zone, blitz from the defense's real tendencies, and break on the ball after a reaction time. Pursuit takes intercept angles. Throws follow a ballistic arc whose speed and range come from the QB's arm; the landing spot scatters by distance, accuracy, moving and pressure. Catches, breakups, interceptions, tackles and broken tackles are rolled from the players' ratings. The defense picks its call without seeing yours. Bot playtests across seeds tuned it to realistic results: 2–4.5 yards a carry against these defenses, a median of 0–3 yards after the catch on short routes, 40–50% on blind deep shots with 4–7% picks, and a sack in under 3 seconds if you hold the ball against the 1985 Bears.
+
+**The statistical twin** (`lib/gameEngine.ts`). Each play also has a probability model built from the same ratings (completion, yards, sack, scramble and interception odds by play type). It powers win probability, the coordinator and the 2D fallback field. Both the live play and the model produce the same `PlayOutcome`, which one function turns into the next game state (down, distance, clock rules, touchdowns, turnovers).
+
+**The 3D field.** three.js with a rigged, animated player model made in Blender (`public/models/player.glb`), dressed per player in his team's colors that season (`lib/three/uniforms.ts` covers 32 teams, including uniform changes such as Denver's navy era and the Rams' move from navy and gold to royal and sol) and scaled to his listed height and weight. Each simulated player's action maps to an animation clip (stances, run and carry cycles, backpedal, pass set, block, the throw, timed so its release frame matches the ball, catch, dive, tackle, fall, celebration). A procedural player rig stands in until the model loads. The camera sits high behind the QB while you aim, follows the ball in the air, then the runner. Phones get a lighter crowd and smaller shadow maps, and a 2D field remains as a fallback where WebGL isn't available.
 
 **Seeded randomness.** The engine never calls `Math.random` directly; every function takes an `rng` (mulberry32). That makes plays reproducible, which the tests, the daily drill and the simulator all rely on.
 
@@ -28,7 +33,7 @@ It looks and plays like a football video game: a three.js stadium seen from behi
 - Completed passes were centered on yards per *attempt*, which already averages in incompletions, so incompletions were counted twice and normal drives were too hard.
 - Deep "desperation" throws and Hail Marys kept the QB's full completion rate.
 
-Completions now use yards per completion; deep shots complete at 75% of the normal rate; Hail Mary odds shrink with distance. On random real drafts the policy now wins about 7.6% from kickoff (7.1% before), but those wins come from the drive, and win probability falls as time runs out. A regression test (`never rewards running out the clock`) keeps it that way.
+Completions now use yards per completion and Hail Mary odds shrink with distance (and with the QB's arm). On random real drafts the policy now wins about 7.6% from kickoff (7.1% before), but those wins come from the drive, and win probability falls as time runs out. A regression test (`never rewards running out the clock`) keeps it that way.
 
 ## AI features (Gemini API)
 
@@ -43,10 +48,10 @@ Both features are optional. Without `GEMINI_API_KEY` the game runs fully offline
 | | |
 |---|---|
 | App | Next.js 14 (App Router), React 18, TypeScript |
-| UI | Tailwind, Framer Motion, three.js (WebGL field, procedural players and animation), Web Audio (procedural sounds) |
+| UI | Tailwind, Framer Motion, three.js (WebGL field, Blender player model and clips), Web Audio (procedural sounds) |
 | Simulation | Pure TypeScript engine with an injected seeded RNG; Monte Carlo in a Web Worker |
 | AI | Gemini API via `@google/genai`: streaming, function calling, Zod validation |
-| Quality | Vitest (engine, simulation, ratings, animation, AI schemas), ESLint, GitHub Actions CI |
+| Quality | Vitest (engine, live simulation, throw physics, ratings, Monte Carlo, AI schemas), ESLint, GitHub Actions CI |
 | Design | Figma: tokens, components and screens designed before the rebuild |
 
 ```
@@ -57,11 +62,14 @@ app/
   api/commentary           streaming play-by-play
   api/coordinator          function-calling agent
 lib/
-  gameEngine.ts            the rules: one pure function per snap
+  playbook.ts              the nine plays: routes, run paths, drops, statistical model
+  attributes.ts            ratings from each player's real season
+  live/                    the playable snap: 22-player simulation, throw physics, defensive calls
+  gameEngine.ts            the rules: outcome → next game state, plus the statistical twin
   simulation.ts            Monte Carlo win probability
   simulation.worker.ts     runs it off the main thread
-  playAnimation.ts         turns a play result into keyframes for 22 players
-  three/                   3D field: stadium, player model, poses, uniforms, choreography
+  playAnimation.ts         keyframes for the 2D fallback field
+  three/                   3D field: stadium, player model and clips, uniforms, live scene
   ai/                      prompts, schemas, coordinator tools
 tests/                     vitest suites
 ```
@@ -84,4 +92,4 @@ npm run build
 
 ## Data
 
-Player seasons come from nflverse data, processed by `scripts/build_full_dataset.py`; `lib/data/add_roster_details.js` adds jersey numbers, heights and weights from the nflverse season rosters. Uniforms use team colors only, with no logos. Player data and images belong to their respective owners; this project is for education and entertainment.
+Player seasons come from nflverse data, processed by `scripts/build_full_dataset.py`; `lib/data/add_roster_details.js` adds jersey numbers, heights and weights from the nflverse season rosters, and `lib/data/add_season_stats.js` adds each season's detailed passing, rushing and receiving stats and combine 40 times. Uniforms use team colors only, with no logos. Player data and images belong to their respective owners; this project is for education and entertainment.

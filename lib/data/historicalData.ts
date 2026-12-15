@@ -69,6 +69,11 @@ export const HISTORICAL_PLAYERS: Player[] = [
   }
 ];
 
+/**
+ * Schemes: blitz rate and coverage mix reflect how each defense was known to play
+ * (the 46's pressure, Tampa 2, Seattle's Cover 3, LeBeau's zone blitz, Belichick's 2019 man
+ * blitzes); sacks and interceptions are the team's regular-season totals.
+ */
 export const HISTORICAL_DEFENSES: Defense[] = [
   {
     id: 'def-seahawks-2013',
@@ -80,7 +85,8 @@ export const HISTORICAL_DEFENSES: Defense[] = [
     dvoaRating: -0.28,
     runDefRating: 0.82,
     passDefRating: 0.74,
-    description: 'Sherman, Thomas, Chancellor & Avril. Allowed just 14.4 PPG and shut down Peyton Manning in Super Bowl XLVIII.'
+    description: 'Sherman, Thomas, Chancellor & Avril. Allowed just 14.4 PPG and shut down Peyton Manning in Super Bowl XLVIII.',
+    scheme: { blitzRate: 0.18, coverage: { man: 0.2, cover2: 0.05, cover3: 0.75 }, sacks: 44, interceptions: 28 },
   },
   {
     id: 'def-bears-1985',
@@ -92,7 +98,8 @@ export const HISTORICAL_DEFENSES: Defense[] = [
     dvoaRating: -0.32,
     runDefRating: 0.76,
     passDefRating: 0.74,
-    description: 'Mike Singletary, Richard Dent & Buddy Ryan. Brutal pass rush that surrendered only 10 total points in the playoffs.'
+    description: 'Mike Singletary, Richard Dent & Buddy Ryan. Brutal pass rush that surrendered only 10 total points in the playoffs.',
+    scheme: { blitzRate: 0.5, coverage: { man: 0.7, cover2: 0.1, cover3: 0.2 }, sacks: 64, interceptions: 34 },
   },
   {
     id: 'def-ravens-2000',
@@ -104,7 +111,8 @@ export const HISTORICAL_DEFENSES: Defense[] = [
     dvoaRating: -0.30,
     runDefRating: 0.74,
     passDefRating: 0.78,
-    description: 'Ray Lewis & Tony Siragusa. Set NFL 16-game record allowing only 165 total points and 970 rushing yards all season.'
+    description: 'Ray Lewis & Tony Siragusa. Set NFL 16-game record allowing only 165 total points and 970 rushing yards all season.',
+    scheme: { blitzRate: 0.28, coverage: { man: 0.35, cover2: 0.15, cover3: 0.5 }, sacks: 35, interceptions: 23 },
   },
   {
     id: 'def-bucs-2002',
@@ -116,7 +124,8 @@ export const HISTORICAL_DEFENSES: Defense[] = [
     dvoaRating: -0.27,
     runDefRating: 0.80,
     passDefRating: 0.76,
-    description: 'Warren Sapp, Derrick Brooks & Ronde Barber. Pick-six machine that allowed an absurd 48.4 opposing passer rating.'
+    description: 'Warren Sapp, Derrick Brooks & Ronde Barber. Pick-six machine that allowed an absurd 48.4 opposing passer rating.',
+    scheme: { blitzRate: 0.12, coverage: { man: 0.1, cover2: 0.75, cover3: 0.15 }, sacks: 43, interceptions: 31 },
   },
   {
     id: 'def-broncos-2015',
@@ -128,7 +137,8 @@ export const HISTORICAL_DEFENSES: Defense[] = [
     dvoaRating: -0.26,
     runDefRating: 0.84,
     passDefRating: 0.75,
-    description: 'Von Miller, Chris Harris Jr & Aqib Talib. Dominated Tom Brady and Cam Newton en route to Super Bowl 50 trophy.'
+    description: 'Von Miller, Chris Harris Jr & Aqib Talib. Dominated Tom Brady and Cam Newton en route to Super Bowl 50 trophy.',
+    scheme: { blitzRate: 0.32, coverage: { man: 0.6, cover2: 0.1, cover3: 0.3 }, sacks: 52, interceptions: 14 },
   },
   {
     id: 'def-patriots-2019',
@@ -140,7 +150,8 @@ export const HISTORICAL_DEFENSES: Defense[] = [
     dvoaRating: -0.25,
     runDefRating: 0.85,
     passDefRating: 0.76,
-    description: 'Stephon Gilmore & Devin McCourty. Surrendered only 225 passing yards per game with 25 interceptions.'
+    description: 'Stephon Gilmore & Devin McCourty. Surrendered only 225 passing yards per game with 25 interceptions.',
+    scheme: { blitzRate: 0.42, coverage: { man: 0.75, cover2: 0.1, cover3: 0.15 }, sacks: 47, interceptions: 25 },
   },
   {
     id: 'def-steelers-2008',
@@ -152,6 +163,7 @@ export const HISTORICAL_DEFENSES: Defense[] = [
     dvoaRating: -0.27,
     runDefRating: 0.79,
     passDefRating: 0.77,
-    description: 'Troy Polamalu & James Harrison. Allowed just 13.9 PPG en route to Super Bowl XLIII championship.'
+    description: 'Troy Polamalu & James Harrison. Allowed just 13.9 PPG en route to Super Bowl XLIII championship.',
+    scheme: { blitzRate: 0.4, coverage: { man: 0.25, cover2: 0.15, cover3: 0.6 }, sacks: 51, interceptions: 20 },
   }
 ];

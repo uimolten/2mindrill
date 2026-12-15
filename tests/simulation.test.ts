@@ -66,15 +66,16 @@ describe('evaluateCalls', () => {
   });
 
   it('prefers passing when there is no time to run', () => {
-    // 8 seconds left: a run burns 20+ seconds and ends the game
+    // 8 seconds left at the 20: a run that stays in bounds burns the hurry-up time and ends the game
     const ev = evaluateCalls(live({ clockSeconds: 8, fieldPosition: 80, lineOfGain: 90 }), draft(), { trials: 400, seed: 4 });
-    expect(ev.calls.find((c) => c.call === 'RUN')!.wp).toBe(0);
-    expect(ev.best).not.toBe('RUN');
+    const wp = (id: string) => ev.calls.find((c) => c.call === id)!.wp;
+    expect(wp('inside_zone')).toBeLessThan(wp('dagger'));
+    expect(ev.best).not.toBe('inside_zone');
   });
 
   it('can be limited to a subset of calls', () => {
-    const ev = evaluateCalls(live(), draft(), { trials: 100, calls: ['TE'] });
+    const ev = evaluateCalls(live(), draft(), { trials: 100, calls: ['slants'] });
     expect(ev.calls).toHaveLength(1);
-    expect(ev.best).toBe('TE');
+    expect(ev.best).toBe('slants');
   });
 });

@@ -13,13 +13,13 @@ export const dynamic = 'force-dynamic';
 const limit = createRateLimiter({ capacity: 10, refillPerSecond: 0.2 });
 const MAX_TURNS = 6;
 /** Simulated drives one request may run across all tool calls (each call also runs a baseline estimate). */
-const SIM_BUDGET = 16_000;
-/** Reserved for the simulator-only fallback: 4 calls + baseline at 1,000 drives each. */
-const FALLBACK_TRIALS = 1000;
+const SIM_BUDGET = 20_000;
+/** Reserved for the simulator-only fallback: 9 calls + baseline at 600 drives each. */
+const FALLBACK_TRIALS = 600;
 
 const CallEnum = z.enum(CALL_IDS as [CallId, ...CallId[]]);
 // Model output is untrusted too: every function call's args are validated before running
-const SimulateArgs = z.object({ calls: z.array(CallEnum).min(1).max(4), trials: z.number().int().min(200).max(4000).optional() });
+const SimulateArgs = z.object({ calls: z.array(CallEnum).min(1).max(9), trials: z.number().int().min(200).max(4000).optional() });
 const SubmitArgs = z.object({ call: CallEnum, headline: z.string().max(90), reasoning: z.string().max(400) });
 
 const TOOLS: FunctionDeclaration[] = [
@@ -35,7 +35,7 @@ const TOOLS: FunctionDeclaration[] = [
     parameters: {
       type: Type.OBJECT,
       properties: {
-        calls: { type: Type.ARRAY, items: { type: Type.STRING, enum: CALL_IDS }, description: 'Plays to compare: RUN, WR1, WR2, TE' },
+        calls: { type: Type.ARRAY, items: { type: Type.STRING, enum: CALL_IDS }, description: `Play ids to compare: ${CALL_IDS.join(', ')}` },
         trials: { type: Type.INTEGER, description: 'Drives per call, 200-4000 (default 2000).' },
       },
       required: ['calls'],
@@ -48,7 +48,7 @@ const TOOLS: FunctionDeclaration[] = [
       type: Type.OBJECT,
       properties: {
         call: { type: Type.STRING, enum: CALL_IDS },
-        headline: { type: Type.STRING, description: 'Play name and win probability, e.g. "Seam to the TE: 38% to win"' },
+        headline: { type: Type.STRING, description: 'Play name and win probability, e.g. "Comebacks: 38% to win"' },
         reasoning: { type: Type.STRING, description: 'Two or three plain sentences.' },
       },
       required: ['call', 'headline', 'reasoning'],
@@ -92,7 +92,7 @@ export async function POST(request: NextRequest) {
     }
     if (name === 'simulate_plays') {
       const a = SimulateArgs.safeParse(args);
-      if (!a.success) return { error: 'Invalid arguments: calls must be RUN, WR1, WR2 or TE; trials 200-4000.' };
+      if (!a.success) return { error: `Invalid arguments: calls must be play ids (${CALL_IDS.join(', ')}); trials 200-4000.` };
       const cost = a.data.calls.length + 1; // per trial: each call plus the baseline estimate
       const trials = Math.min(a.data.trials ?? 2000, Math.floor(budget / cost));
       if (trials < 200) return { error: 'Simulation budget for this question is used up. Submit a recommendation from the results you have.' };

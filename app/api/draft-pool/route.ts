@@ -4,6 +4,7 @@ import path from 'path';
 import { Player, Position } from '@/types/game';
 import { HISTORICAL_DEFENSES } from '@/lib/data/historicalData';
 import { rateAll } from '@/lib/ratings';
+import { withAttributes } from '@/lib/attributes';
 import { Rng, hashString, mulberry32 } from '@/lib/rng';
 
 // Rated players are cached in memory per server instance
@@ -15,7 +16,8 @@ function loadAllPlayers(): Player[] {
     const jsonPath = path.join(process.cwd(), 'lib', 'data', 'nflverse_players.json');
     if (fs.existsSync(jsonPath)) {
       const raw = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as Player[];
-      cachedPlayers = rateAll(raw);
+      // Overall rating for the cards, plus the season ratings the live game plays with
+      cachedPlayers = withAttributes(rateAll(raw));
       return cachedPlayers;
     }
   } catch (err) {

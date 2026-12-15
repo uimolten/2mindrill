@@ -2,15 +2,21 @@ import { describe, expect, it } from 'vitest';
 import { CommentaryRequestSchema, CoordinatorRequestSchema } from '@/lib/ai/schemas';
 import { commentaryFacts, fallbackCommentary } from '@/lib/ai/commentary';
 import { describeSituation, simulationAdvice, withinNoise } from '@/lib/ai/coordinator';
-import { processPlay } from '@/lib/gameEngine';
+import { resolvePlay } from '@/lib/gameEngine';
+import { PLAY_IDS } from '@/lib/playbook';
 import { commentaryRequest } from '@/lib/commentaryClient';
 import { createRateLimiter } from '@/lib/rateLimit';
-import { seq, draft, live } from './fixtures';
+import { draft, live } from './fixtures';
 
 function requestFor(yardsForced: 'incomplete' | 'gain1') {
   const before = live();
-  const rng = yardsForced === 'incomplete' ? seq(0.99) : seq(0.5, 0.5, 0.25);
-  const { updatedState, lastPlay } = processPlay(before, draft(), yardsForced === 'incomplete' ? 'PASS' : 'RUN', 'WR1', rng);
+  const { updatedState, lastPlay } = resolvePlay(
+    before,
+    draft(),
+    yardsForced === 'incomplete'
+      ? { playId: 'dagger', kind: 'incomplete', carrier: 'WR1', yards: 0, playSeconds: 5, outOfBounds: false }
+      : { playId: 'inside_zone', kind: 'run', carrier: 'RB', yards: 1, playSeconds: 5, outOfBounds: false }
+  );
   return { req: commentaryRequest(lastPlay, before, updatedState, draft()), lastPlay };
 }
 
@@ -31,6 +37,18 @@ describe('commentary', () => {
     expect(commentaryFacts(req).result).toMatch(/Incomplete/);
   });
 
+  it('calls sacks and interceptions as what they are', () => {
+    const before = live();
+    const sack = resolvePlay(before, draft(), { playId: 'four_verts', kind: 'sack', carrier: 'QB', yards: -7, playSeconds: 4, outOfBounds: false });
+    const sackReq = commentaryRequest(sack.lastPlay, before, sack.updatedState, draft());
+    expect(CommentaryRequestSchema.safeParse(sackReq).success).toBe(true);
+    expect(commentaryFacts(sackReq).result).toMatch(/Sacked/);
+    expect(fallbackCommentary(sackReq)).toMatch(/Sacked/);
+    const pick = resolvePlay(before, draft(), { playId: 'four_verts', kind: 'interception', carrier: 'WR1', yards: 0, playSeconds: 4, outOfBounds: false });
+    const pickReq = commentaryRequest(pick.lastPlay, before, pick.updatedState, draft());
+    expect(commentaryFacts(pickReq).after).toMatch(/Interception/);
+  });
+
   it('never says "1 yards"', () => {
     const { req } = requestFor('incomplete');
     for (const g of [-1, 1, 2]) {
@@ -49,14 +67,14 @@ describe('coordinator', () => {
 
   it('describes every option for the model', () => {
     const s = describeSituation(live(), draft());
-    expect(s.options.map((o) => o.call)).toEqual(['RUN', 'WR1', 'WR2', 'TE']);
+    expect(s.options.map((o) => o.call)).toEqual(PLAY_IDS);
     expect(s.scoreboard).toContain('1st & 10');
   });
 
   it('gives simulator advice when offline', () => {
     const a = simulationAdvice(live(), draft(), 300);
     expect(a.source).toBe('simulation');
-    expect(['RUN', 'WR1', 'WR2', 'TE']).toContain(a.call);
+    expect(PLAY_IDS).toContain(a.call);
     expect(a.evaluation?.best).toBe(a.call);
   });
 

@@ -68,12 +68,25 @@ export function EndScreen({ gameState, draftState, onRematch, onNewDraft, childr
     frame();
   }, [won]);
 
-  const headline = won ? 'Touchdown' : gameState.endReason === 'TURNOVER_ON_DOWNS' ? 'Defense holds' : 'Time expires';
+  const reason = gameState.endReason;
+  const headline = won
+    ? 'Touchdown'
+    : reason === 'TURNOVER_ON_DOWNS'
+      ? 'Defense holds'
+      : reason === 'INTERCEPTION'
+        ? 'Picked off'
+        : reason === 'SAFETY'
+          ? 'Safety'
+          : 'Time expires';
   const sub = won
     ? `You beat the ${d.year} ${d.team} with ${formatClock(gameState.clockSeconds)} to spare.`
-    : gameState.endReason === 'TURNOVER_ON_DOWNS'
+    : reason === 'TURNOVER_ON_DOWNS'
       ? `The ${d.nickname} stop you on 4th down.`
-      : `The clock hits 0:00 with the ball on the ${100 - gameState.fieldPosition}.`;
+      : reason === 'INTERCEPTION'
+        ? `The ${d.nickname} take it away with ${formatClock(gameState.clockSeconds)} left.`
+        : reason === 'SAFETY'
+          ? `Taken down in your own end zone by the ${d.nickname}.`
+          : `The clock hits 0:00 with the ball on the ${100 - gameState.fieldPosition}.`;
 
   return (
     <motion.div
