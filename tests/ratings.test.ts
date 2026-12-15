@@ -32,3 +32,18 @@ describe('rateAll', () => {
     }
   });
 });
+
+describe('season attributes', () => {
+  it('gives a cannon a stronger arm and a runner more speed than a pocket passer', async () => {
+    const { withAttributes } = await import('@/lib/attributes');
+    const data = (await import('@/lib/data/nflverse_players.json')).default as unknown as import('@/types/game').Player[];
+    const all = withAttributes(data);
+    const get = (name: string, year: number) => all.find((p) => p.name === name && p.year === year)!.attrs!;
+    const allen = get('Josh Allen', 2021);
+    const mac = get('Mac Jones', 2021);
+    const manning = get('Peyton Manning', 2015);
+    expect(allen.arm - mac.arm).toBeGreaterThanOrEqual(6);
+    expect(allen.speed - manning.speed).toBeGreaterThanOrEqual(15);
+    expect(manning.arm).toBeLessThan(get('Peyton Manning', 2004).arm);
+  });
+});

@@ -80,6 +80,8 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
   const [live, setLive] = useState<Record<string, { text: string; source: string }>>({});
   const [wpHistory, setWpHistory] = useState<number[]>([]);
   const [oc, setOc] = useState<CoordinatorStatus>({ kind: 'idle' });
+  // The playbook sits over the field until a play is called; it can be reopened to change the call
+  const [trayOpen, setTrayOpen] = useState(true);
   const shake = useAnimationControls();
 
   const isGameOver = gameState.gameStatus === 'WON' || gameState.gameStatus === 'LOST';
@@ -110,7 +112,8 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
       const seed = newSeed();
       setCalled({ id, seed, live: new LivePlay({ draft: draftState, play: playById(id), state: gameState, seed }) });
       thud(140, 0.25);
-      // On a small screen the tray sits below the field: bring the field back into view
+      setTrayOpen(false);
+      // Bring the field into view if the page was scrolled down to the booth
       const box = fieldRef.current?.getBoundingClientRect();
       if (box && (box.top < -40 || box.top > window.innerHeight * 0.5)) {
         fieldRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -209,6 +212,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
           setCalled(null);
           setSnapped(false);
           setInFlight(null);
+          setTrayOpen(true);
         }
       }, over ? 1900 : 1300);
     },
@@ -217,6 +221,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
 
   const resetLocal = () => {
     setCalled(null);
+    setTrayOpen(true);
     setSnapped(false);
     setInFlight(null);
     setBanner(null);
@@ -295,7 +300,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
         />
         {/* What to do now */}
         <AnimatePresence>
-          {play && !inFlight && !paused && (
+          {play && !inFlight && !paused && !(trayOpen && !snapped) && (
             <motion.div
               key={snapped ? 'live' : 'set'}
               initial={{ opacity: 0, y: 8 }}
@@ -311,6 +316,13 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
                     <span className="md:hidden">Tap the field to snap</span>
                     <button
                       type="button"
+                      onClick={() => setTrayOpen(true)}
+                      className="bg-stands-700 px-3 py-1 font-cond text-sm font-bold text-chalk hover:bg-stands-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-fd"
+                    >
+                      Change play
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setSnapSignal((n) => n + 1)}
                       className="bg-pylon px-3 py-1 font-cond text-sm font-black text-stands-900 hover:bg-fd focus-visible:outline focus-visible:outline-2 focus-visible:outline-fd"
                     >
@@ -323,8 +335,9 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
                   <>
                     <span className="hidden items-center gap-1.5 md:flex"><Key>W</Key><Key>A</Key><Key>S</Key><Key>D</Key> move</span>
                     <span className="hidden items-center gap-1.5 md:flex"><Key>Mouse</Key> aim</span>
-                    <span className="hidden items-center gap-1.5 md:flex"><Key>Click</Key> throw</span>
-                    <span className="md:hidden">Tap where to throw</span>
+                    <span className="hidden items-center gap-1.5 md:flex"><Key>Click</Key> lob</span>
+                    <span className="hidden items-center gap-1.5 md:flex"><Key>Hold 1.5s</Key> bullet</span>
+                    <span className="md:hidden">Tap to lob, hold for a bullet</span>
                     <span className="hidden text-chalk-dim md:inline">Yellow ring: open receiver</span>
                   </>
                 ) : (
@@ -356,32 +369,55 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
           </div>
           <span className="font-cond text-sm font-bold text-def">{draftState.defense!.abbr} end zone</span>
         </div>
+        {/* The playbook: over the field between plays, gone once the ball is snapped */}
+        <AnimatePresence>
+          {canCall && trayOpen && (
+            <motion.div
+              key="tray"
+              initial={{ opacity: 0, y: 24 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 24 }}
+              transition={{ duration: 0.22, ease: 'easeOut' }}
+              className="absolute inset-x-0 bottom-0 z-20 max-h-[58%] overflow-y-auto overscroll-contain bg-gradient-to-t from-stands-950 via-stands-950/95 to-stands-950/80 px-3 pb-4 pt-3 backdrop-blur-sm md:max-h-[52%] md:px-6"
+            >
+              <div className="mx-auto max-w-7xl">
+                <div className="mb-3 flex items-baseline justify-between gap-3">
+                  <h2 className="type-display slant text-2xl text-chalk md:text-3xl">Call the play</h2>
+                  <div className="flex items-center gap-3">
+                    <span className="hidden font-cond text-sm font-semibold text-chalk-dim sm:inline">
+                      {called ? 'Change the call, or close this and snap it' : `${downAndDistance(shownState)} · Press 1–9`}
+                    </span>
+                    <AskOcButton disabled={busy} loading={oc.kind === 'loading'} onAsk={askOc} />
+                    {called && (
+                      <button
+                        type="button"
+                        onClick={() => setTrayOpen(false)}
+                        className="bg-stands-700 px-3 py-1.5 font-cond text-sm font-bold text-chalk hover:bg-stands-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-fd"
+                      >
+                        Close
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <CoordinatorPanel status={oc} disabled={busy} onAsk={askOc} onRun={runAdvice} onDismiss={clearOc} />
+                <PlayCallTray
+                  draftState={draftState}
+                  gameState={shownState}
+                  disabled={busy}
+                  onCall={handleCall}
+                  selected={called?.id ?? null}
+                  analytics={wpFresh?.evaluation}
+                  ocPick={oc.kind === 'ready' ? oc.advice.call : null}
+                />
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
         <AnimatePresence>{banner && <ResultBanner key={inFlight?.logId ?? banner.kind} data={banner} />}</AnimatePresence>
       </div>
 
-      {/* Control deck */}
-      <div className="mx-auto grid w-full max-w-7xl gap-4 px-3 py-4 md:px-6 lg:grid-cols-[1fr_380px]">
-        <div>
-          <div className="mb-3 flex items-baseline justify-between">
-            <h2 className="type-display slant text-3xl text-chalk">Call the play</h2>
-            <div className="flex items-center gap-3">
-              <span className="hidden font-cond text-sm font-semibold text-chalk-dim sm:inline">
-                {snapped || inFlight ? 'Play running…' : called ? 'Change the call or snap it' : `${downAndDistance(shownState)} · Press 1–9`}
-              </span>
-              <AskOcButton disabled={busy} loading={oc.kind === 'loading'} onAsk={askOc} />
-            </div>
-          </div>
-          <CoordinatorPanel status={oc} disabled={busy} onAsk={askOc} onRun={runAdvice} onDismiss={clearOc} />
-          <PlayCallTray
-            draftState={draftState}
-            gameState={shownState}
-            disabled={busy}
-            onCall={handleCall}
-            selected={called?.id ?? null}
-            analytics={wpFresh?.evaluation}
-            ocPick={oc.kind === 'ready' ? oc.advice.call : null}
-          />
-        </div>
+      {/* The booth: win probability and the call of each play */}
+      <div className="mx-auto w-full max-w-3xl px-3 py-4 md:px-6">
         <Booth log={gameState.commentaryLog} live={live}>
           <WinProbability history={wpHistory} result={wpFresh} />
         </Booth>

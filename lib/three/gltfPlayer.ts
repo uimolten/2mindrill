@@ -21,56 +21,123 @@ export const CLIPS = [
 export type ClipName = (typeof CLIPS)[number];
 
 /** Clips that play once and hold their last frame. */
-const ONE_SHOT = new Set<ClipName>(['throw', 'dive', 'tackle', 'fall']);
-/**
- * Running is one layered state rather than separate clips: the legs blend jog into
- * sprint by ground speed on a shared stride phase, and the upper body blends the arm
- * swing with the ball tuck (run_carry) and the catch, which play over running legs.
- */
-const GAIT = new Set<ClipName>(['jog', 'run', 'run_carry', 'catch']);
-const UPPER_BONES = new Set(['spine', 'chest', 'neck', 'head', 'shL', 'elL', 'wrL', 'shR', 'elR', 'wrR']);
+const ONE_SHOT = new Set<ClipName>(['throw', 'catch', 'dive', 'tackle', 'fall']);
+/** Stride cycles: switching between them keeps the stride phase. */
+const GAITS = new Set<ClipName>(['jog', 'run', 'run_carry', 'backpedal', 'pass_set']);
 
 /** Seconds into the throw clip when the ball leaves the hand. */
 export const THROW_RELEASE = 0.45;
+/** Seconds into the catch clip when the hands are up for the ball. */
+export const CATCH_REACH = 0.2;
 
-interface GaitClips {
-  legs: { jog: THREE.AnimationClip; run: THREE.AnimationClip };
-  upper: { jog: THREE.AnimationClip; run: THREE.AnimationClip; carry: THREE.AnimationClip; catch: THREE.AnimationClip };
-  /** Ground covered per stride cycle in model meters, from the Blender rig. */
-  strides: { jog: number; run: number };
-  /** Seconds into the catch clip when the ball reaches the hands. */
-  catchArrive: number;
-}
+/** Clips that can play on the upper body alone, over running legs (catching or throwing on the move). */
+export type UpperClip = 'catch' | 'throw';
+const UPPER_BONES = new Set(['spine', 'chest', 'neck', 'head', 'shL', 'elL', 'wrL', 'shR', 'elR', 'wrR']);
+const LEG_GAITS: ClipName[] = ['jog', 'run', 'run_carry'];
 
 export interface PlayerAsset {
   scene: THREE.Object3D;
-  clips: Map<ClipName, THREE.AnimationClip>;
-  gait: GaitClips;
+  /** The authored clips, plus derived ones: `<upper>_upper` and `<gait>_legs`. */
+  clips: Map<string, THREE.AnimationClip>;
+  /** Ground covered per jog and run cycle in model meters, exported from the Blender rig. */
+  strides: { jog: number; run: number };
 }
 
-function split(clip: THREE.AnimationClip, upper: boolean): THREE.AnimationClip {
-  const tracks = clip.tracks.filter((t) => UPPER_BONES.has(t.name.split('.')[0]) === upper);
-  return new THREE.AnimationClip(`${clip.name}:${upper ? 'upper' : 'legs'}`, clip.duration, tracks);
-}
-
-function gaitClips(scene: THREE.Object3D, clips: Map<ClipName, THREE.AnimationClip>): GaitClips {
-  let extras: Record<string, unknown> = {};
-  scene.traverse((o) => {
-    if (o.userData?.strides) extras = o.userData;
-  });
+function readStrides(scene: THREE.Object3D) {
   let strides = { jog: 1.54, run: 3.14 };
-  try {
-    if (typeof extras.strides === 'string') strides = { ...strides, ...JSON.parse(extras.strides) };
-  } catch {
-    // keep the defaults
+  scene.traverse((o) => {
+    if (typeof o.userData?.strides !== 'string') return;
+    try {
+      strides = { ...strides, ...JSON.parse(o.userData.strides) };
+    } catch {
+      // keep the defaults
+    }
+  });
+  return strides;
+}
+
+export const isOneShot = (name: ClipName) => ONE_SHOT.has(name);
+
+const boneOf = (track: THREE.KeyframeTrack) => track.name.split('.')[0];
+
+/**
+ * Evens out a looping gait clip with circular smoothing, so the loop seam and any
+ * per-frame kinks in the sampled poses don't show, and scales the pelvis bob by `bob`.
+ * The Blender rig already authors a runner's bob, so the gaits keep it (bob = 1).
+ */
+function smoothLoop(clip: THREE.AnimationClip, passes: number, bob: number) {
+  for (const track of clip.tracks) {
+    const size = track.getValueSize();
+    const v = track.values;
+    const n = track.times.length - 1; // the last key repeats the first
+    if (n < 4) continue;
+    const quat = track instanceof THREE.QuaternionKeyframeTrack;
+    if (quat) {
+      // Keep neighbouring quaternions in the same hemisphere before averaging
+      for (let i = 1; i <= n; i++) {
+        let dot = 0;
+        for (let c = 0; c < 4; c++) dot += v[i * 4 + c] * v[(i - 1) * 4 + c];
+        if (dot < 0) for (let c = 0; c < 4; c++) v[i * 4 + c] *= -1;
+      }
+    }
+    for (let pass = 0; pass < passes; pass++) {
+      const src = Array.from(v);
+      for (let i = 0; i < n; i++) {
+        const a = (i - 1 + n) % n;
+        const b = (i + 1) % n;
+        let len = 0;
+        for (let c = 0; c < size; c++) {
+          let pa = src[a * size + c];
+          let pb = src[b * size + c];
+          if (quat) {
+            // Wrap-around neighbours may sit in the other hemisphere
+            let da = 0;
+            let db = 0;
+            for (let k = 0; k < 4; k++) {
+              da += src[a * 4 + k] * src[i * 4 + k];
+              db += src[b * 4 + k] * src[i * 4 + k];
+            }
+            if (da < 0) pa = -pa;
+            if (db < 0) pb = -pb;
+          }
+          const val = 0.25 * pa + 0.5 * src[i * size + c] + 0.25 * pb;
+          v[i * size + c] = val;
+          len += val * val;
+        }
+        if (quat) {
+          len = Math.sqrt(len) || 1;
+          for (let c = 0; c < 4; c++) v[i * 4 + c] /= len;
+        }
+      }
+      for (let c = 0; c < size; c++) v[n * size + c] = v[c];
+    }
+    if (boneOf(track) === 'pelvis' && track instanceof THREE.VectorKeyframeTrack) {
+      // Height (y) bob around its mean
+      let mean = 0;
+      for (let i = 0; i < n; i++) mean += v[i * 3 + 1];
+      mean /= n;
+      for (let i = 0; i <= n; i++) v[i * 3 + 1] = mean + (v[i * 3 + 1] - mean) * bob;
+    }
   }
-  const get = (n: ClipName) => clips.get(n)!;
-  return {
-    legs: { jog: split(get('jog'), false), run: split(get('run'), false) },
-    upper: { jog: split(get('jog'), true), run: split(get('run'), true), carry: split(get('run_carry'), true), catch: split(get('catch'), true) },
-    strides,
-    catchArrive: typeof extras.catchArrive === 'number' ? extras.catchArrive : 0.4,
-  };
+}
+
+/** A copy of a clip with only some bones' tracks. */
+const subClip = (clip: THREE.AnimationClip, name: string, keep: (bone: string) => boolean) =>
+  new THREE.AnimationClip(name, clip.duration, clip.tracks.filter((t) => keep(boneOf(t))).map((t) => t.clone()));
+
+function refineClips(clips: Map<string, THREE.AnimationClip>) {
+  for (const g of ['jog', 'run', 'run_carry', 'backpedal', 'pass_set']) {
+    const c = clips.get(g);
+    if (c) smoothLoop(c, 1, 1);
+  }
+  for (const u of ['catch', 'throw'] as UpperClip[]) {
+    const c = clips.get(u);
+    if (c) clips.set(`${u}_upper`, subClip(c, `${u}_upper`, (b) => UPPER_BONES.has(b)));
+  }
+  for (const g of LEG_GAITS) {
+    const c = clips.get(g);
+    if (c) clips.set(`${g}_legs`, subClip(c, `${g}_legs`, (b) => !UPPER_BONES.has(b)));
+  }
 }
 
 let pending: Promise<PlayerAsset | null> | null = null;
@@ -81,13 +148,14 @@ export function loadPlayerAsset(url = PLAYER_MODEL_URL): Promise<PlayerAsset | n
     pending = new GLTFLoader()
       .loadAsync(url)
       .then((gltf) => {
-        const clips = new Map<ClipName, THREE.AnimationClip>();
-        for (const c of gltf.animations) clips.set(c.name as ClipName, c);
+        const clips = new Map<string, THREE.AnimationClip>();
+        for (const c of gltf.animations) clips.set(c.name, c);
         const missing = CLIPS.filter((n) => !clips.has(n));
         let skinned = false;
         gltf.scene.traverse((o) => (skinned ||= (o as THREE.SkinnedMesh).isSkinnedMesh === true));
         if (!skinned || missing.length) throw new Error(`player model is missing ${skinned ? `clips: ${missing.join(', ')}` : 'its skinned mesh'}`);
-        return { scene: gltf.scene, clips, gait: gaitClips(gltf.scene, clips) };
+        refineClips(clips);
+        return { scene: gltf.scene, clips, strides: readStrides(gltf.scene) };
       })
       .catch((err) => {
         console.warn('Player model failed to load, keeping the procedural players', err);
@@ -127,16 +195,16 @@ export class GltfPlayer {
   readonly tuckSocket = new THREE.Object3D();
   readonly handSocket = new THREE.Object3D();
   readonly scale: number;
+  /** Yards covered per cycle of the jog and run clips at this player's size. */
+  readonly stride: { jog: number; run: number };
   private readonly mixer: THREE.AnimationMixer;
-  private readonly actions = new Map<ClipName, THREE.AnimationAction>();
+  private readonly actions = new Map<string, THREE.AnimationAction>();
   private readonly jersey: THREE.MeshStandardMaterial;
   private current: ClipName | null = null;
-  /** Weight of each base state ('gait' or a clip name), faded linearly and normalized. */
-  private readonly weights = new Map<string, number>();
-  private state = '';
-  private fade = 0.2;
-  private gaitActions: Record<'legsJog' | 'legsRun' | 'upJog' | 'upRun' | 'upCarry' | 'upCatch', THREE.AnimationAction> | null = null;
-  private gait = { phase: 0, cycles: 0, blend: 0, blendTarget: 0, carry: 0, carrying: false, catchW: 0, catching: false, catchTime: 0, catchSince: undefined as number | undefined };
+  /** The clip actually playing on the base layer: a gait's legs-only copy while an upper clip runs. */
+  private base: string | null = null;
+  private upper: UpperClip | null = null;
+  private lastOpts: { cyclesPerSecond?: number; fade?: number; speed?: number } = {};
 
   constructor(
     private readonly asset: PlayerAsset,
@@ -149,6 +217,7 @@ export class GltfPlayer {
     // The model is built for a 215 lb player; linemen get wider, receivers leaner
     const girth = 1 + (bulk - 1) * 0.55;
     this.scale = height * M_TO_YD;
+    this.stride = { jog: asset.strides.jog * this.scale, run: asset.strides.run * this.scale };
     this.root.scale.set(this.scale * girth, this.scale, this.scale * (1 + (girth - 1) * 0.7));
     this.root.add(this.body);
 
@@ -204,11 +273,11 @@ export class GltfPlayer {
     bone.add(socket);
   }
 
-  private action(name: ClipName): THREE.AnimationAction {
+  private action(name: string): THREE.AnimationAction {
     let a = this.actions.get(name);
     if (!a) {
       a = this.mixer.clipAction(this.asset.clips.get(name)!);
-      if (ONE_SHOT.has(name)) {
+      if (ONE_SHOT.has(name as ClipName) || name.endsWith('_upper')) {
         a.setLoop(THREE.LoopOnce, 1);
         a.clampWhenFinished = true;
       }
@@ -221,119 +290,64 @@ export class GltfPlayer {
     return this.current;
   }
 
-  private gaitLayer() {
-    if (!this.gaitActions) {
-      const g = this.asset.gait;
-      const make = (c: THREE.AnimationClip) => {
-        const a = this.mixer.clipAction(c);
-        a.timeScale = 0; // driven by the stride phase
-        a.setEffectiveWeight(0);
-        a.play();
-        return a;
-      };
-      this.gaitActions = {
-        legsJog: make(g.legs.jog),
-        legsRun: make(g.legs.run),
-        upJog: make(g.upper.jog),
-        upRun: make(g.upper.run),
-        upCarry: make(g.upper.carry),
-        upCatch: make(g.upper.catch),
-      };
+  /**
+   * Crossfades to a clip. `cyclesPerSecond` sets the playback rate of looping
+   * clips (strides per second for gaits); one-shots play at their authored speed
+   * unless `speed` scales them (to land a release frame on a given moment).
+   */
+  play(name: ClipName, opts: { cyclesPerSecond?: number; fade?: number; speed?: number } = {}) {
+    this.lastOpts = opts;
+    // While an upper-body clip runs, a gait plays on the legs only
+    const actual = this.upper && LEG_GAITS.includes(name) && this.asset.clips.has(`${name}_legs`) ? `${name}_legs` : name;
+    const next = this.action(actual);
+    const clip = next.getClip();
+    next.timeScale = ONE_SHOT.has(name) ? (opts.speed ?? 1) : opts.cyclesPerSecond !== undefined ? Math.min(3, opts.cyclesPerSecond * clip.duration) : 1;
+    if (actual === this.base) return;
+    const prev = this.base ? this.action(this.base) : null;
+    const prevName = this.current;
+    const bothGaits = prevName !== null && GAITS.has(name) && GAITS.has(prevName);
+    const fade = opts.fade ?? (ONE_SHOT.has(name) ? 0.14 : bothGaits ? 0.3 : 0.24);
+    next.reset();
+    if (prev && bothGaits) {
+      // Carry the stride phase over, so the feet don't skip
+      next.time = (prev.time / prev.getClip().duration) * clip.duration;
     }
-    return this.gaitActions;
+    next.setEffectiveWeight(1);
+    if (prev && fade > 0) {
+      next.play();
+      prev.crossFadeTo(next, fade, false);
+    } else {
+      this.actions.forEach((a, k) => {
+        if (!k.endsWith('_upper')) a.stop();
+      });
+      next.play();
+    }
+    this.current = name;
+    this.base = actual;
   }
 
   /**
-   * Moves toward a clip. Running clips (jog, run, run_carry, catch) share one layered
-   * state driven by `groundSpeed` (yd/s), so speed changes, picking up the ball and
-   * catching never restart the stride. Other loops play at `cyclesPerSecond`; one-shots
-   * at their authored speed unless `speed` scales them (to land a release frame on a
-   * given moment). `since` is how long the catch has been going.
+   * Plays a clip on the upper body only, over whatever the legs are doing (a catch or a
+   * throw on the run); null hands the upper body back to the base clip.
    */
-  play(name: ClipName, opts: { cyclesPerSecond?: number; fade?: number; speed?: number; groundSpeed?: number; since?: number } = {}) {
-    if (GAIT.has(name)) {
-      const g = this.gait;
-      const ground = opts.groundSpeed ?? 0;
-      // Jog below ~2.5 yd/s, full sprint mechanics from ~6 yd/s
-      const k = Math.min(1, Math.max(0, (ground - 2.5) / 3.5));
-      g.blendTarget = k * k * (3 - 2 * k);
-      const strideYd = (this.asset.gait.strides.jog + (this.asset.gait.strides.run - this.asset.gait.strides.jog) * g.blend) * this.scale;
-      g.cycles = opts.groundSpeed !== undefined ? ground / Math.max(0.3, strideYd) : (opts.cyclesPerSecond ?? 0);
-      g.carrying = name === 'run_carry' || (name === 'catch' && g.carrying);
-      if (name === 'catch' && !g.catching) g.catchTime = 0;
-      g.catching = name === 'catch';
-      g.catchSince = name === 'catch' ? opts.since : undefined;
-      this.enter('gait', opts.fade);
-    } else {
-      const next = this.action(name);
-      next.timeScale = ONE_SHOT.has(name) ? (opts.speed ?? 1) : opts.cyclesPerSecond !== undefined ? Math.min(3, opts.cyclesPerSecond * next.getClip().duration) : 1;
-      if (this.state !== name) {
-        next.reset();
-        next.setEffectiveWeight(0);
-        next.play();
-      }
-      this.enter(name, opts.fade ?? (ONE_SHOT.has(name) ? 0.15 : 0.22));
+  playUpper(name: UpperClip | null, speed = 1) {
+    if (name === this.upper) return;
+    if (this.upper) this.action(`${this.upper}_upper`).fadeOut(0.2);
+    this.upper = name;
+    if (name && this.asset.clips.has(`${name}_upper`)) {
+      const a = this.action(`${name}_upper`);
+      a.reset();
+      a.timeScale = speed;
+      a.setEffectiveWeight(1);
+      a.fadeIn(0.1);
+      a.play();
     }
-    this.current = name;
-  }
-
-  private enter(state: string, fade = 0.22) {
-    if (state === this.state) return;
-    this.state = state;
-    this.fade = fade;
-    if (!this.weights.has(state)) this.weights.set(state, 0);
-    if (fade <= 0) {
-      this.weights.forEach((_, k) => this.weights.set(k, k === state ? 1 : 0));
-    }
+    // Swap the base gait between its full and legs-only copies
+    if (this.current) this.play(this.current, { ...this.lastOpts, fade: 0.12 });
   }
 
   update(dt: number) {
-    // Base states: linear fades, normalized so the blend never falls back to the bind pose
-    const step = this.fade > 0 ? dt / this.fade : 1;
-    let total = 0;
-    this.weights.forEach((w, k) => {
-      const v = k === this.state ? Math.min(1, w + step) : Math.max(0, w - step);
-      this.weights.set(k, v);
-      total += v;
-    });
-    if (total <= 0) {
-      this.weights.set(this.state, 1);
-      total = 1;
-    }
-    this.weights.forEach((w, k) => {
-      const v = w / total;
-      if (k === 'gait') return;
-      const a = this.action(k as ClipName);
-      if (v <= 0 && k !== this.state) {
-        a.stop();
-        this.weights.delete(k);
-      } else a.setEffectiveWeight(v);
-    });
-    const wg = (this.weights.get('gait') ?? 0) / total;
-    if (wg > 0 || this.state === 'gait') this.updateGait(dt, wg);
-    else if (this.weights.has('gait')) this.weights.delete('gait');
     this.mixer.update(dt);
-  }
-
-  private updateGait(dt: number, wg: number) {
-    const g = this.gait;
-    const a = this.gaitLayer();
-    const ease = (from: number, to: number, rate: number) => from + (to - from) * (1 - Math.exp(-rate * dt));
-    const approach = (from: number, to: number, perSec: number) => (to > from ? Math.min(to, from + perSec * dt) : Math.max(to, from - perSec * dt));
-    g.blend = ease(g.blend, g.blendTarget, 5);
-    g.phase = (g.phase + g.cycles * dt) % 1;
-    g.carry = approach(g.carry, g.carrying ? 1 : 0, 5);
-    g.catchW = approach(g.catchW, g.catching ? 1 : 0, g.catching ? 8 : 3);
-    g.catchTime = g.catching && g.catchSince !== undefined ? g.catchSince : g.catchTime + dt;
-    const swing = (1 - g.carry) * (1 - g.catchW);
-    a.legsJog.setEffectiveWeight(wg * (1 - g.blend));
-    a.legsRun.setEffectiveWeight(wg * g.blend);
-    a.upJog.setEffectiveWeight(wg * (1 - g.blend) * swing);
-    a.upRun.setEffectiveWeight(wg * g.blend * swing);
-    a.upCarry.setEffectiveWeight(wg * g.carry * (1 - g.catchW));
-    a.upCatch.setEffectiveWeight(wg * g.catchW);
-    for (const x of [a.legsJog, a.legsRun, a.upJog, a.upRun, a.upCarry]) x.time = g.phase * x.getClip().duration;
-    a.upCatch.time = Math.min(a.upCatch.getClip().duration, Math.max(0, g.catchTime));
   }
 
   dispose() {

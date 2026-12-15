@@ -153,7 +153,7 @@ export function Field3D(props: Field3DProps) {
   }
 
   return (
-    <div className="relative h-[clamp(380px,68vh,760px)] w-full overflow-hidden bg-stands-950">
+    <div className="relative h-[clamp(440px,calc(100svh-4.5rem),1000px)] w-full overflow-hidden bg-stands-950">
       <div
         ref={hostRef}
         className={`absolute inset-0 ${live && controls ? 'cursor-crosshair' : ''}`}

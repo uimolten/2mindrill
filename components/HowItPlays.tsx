@@ -7,11 +7,11 @@ import { X } from 'lucide-react';
 const SECTIONS = [
   {
     title: 'The draft',
-    body: 'Each of your five slots offers three real player-seasons from 2000 to 2023. Ratings come from that season’s numbers, not a video game: accuracy from completion rate, completion percentage over expected and interceptions; arm from average depth of target and big plays; mobility from rushing and how rarely he was sacked; speed from his combine 40. Each stat is compared with his peers that same year.',
+    body: 'Each of your five slots offers three real player-seasons from 2000 to 2023. Ratings come from that season’s numbers, not a video game: accuracy from completion rate, completion percentage over expected and interceptions; arm from average depth of target and big plays, blended with a scouting grade of his arm; mobility from rushing and how rarely he was sacked; speed from his combine 40. Each stat is compared with his peers that same year.',
   },
   {
     title: 'Call it, snap it, play it',
-    body: 'Pick one of nine plays: two runs, two short, two medium and two deep passes, and a Hail Mary. You can change the call until you snap it with Space or a click. Then you’re the quarterback: W A S D to move in the pocket or scramble, the mouse to aim at any spot on the field, click to throw. On a run, or after a catch, the keys steer the ball carrier.',
+    body: 'Pick one of nine plays: two runs, two short, two medium and two deep passes, and a Hail Mary. You can change the call until you snap it with Space or a click. Then you’re the quarterback: W A S D to move in the pocket or scramble, the mouse to aim at any spot on the field. Click for a lob, or hold 1.5 seconds and release for a bullet: faster and flatter, but shorter. On a run, or after a catch, the keys steer the ball carrier.',
   },
   {
     title: 'The rush',
@@ -19,7 +19,7 @@ const SECTIONS = [
   },
   {
     title: 'Where the ball goes',
-    body: 'The ball flies on a real arc, so deep throws hang longer. It lands near your aim: the miss grows with distance, with throwing on the run and under pressure, and shrinks with the QB’s accuracy. Receivers and defenders both play the ball; a defender who gets there first can pick it off.',
+    body: 'The ball flies on a real arc, so deep throws hang longer. It lands near your aim: the miss grows with distance, with throwing on the run and under pressure, and shrinks with the QB’s accuracy. Receivers adjust only to balls they can reach from their route, so a heave into coverage is a jump ball. Defenders read your eyes, break on the throw and tip low passes in their lane; one who gets there first can pick it off.',
     formula: 'miss ≈ 0.3 + distance × (100 − accuracy) / 900',
   },
   {

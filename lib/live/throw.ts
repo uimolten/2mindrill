@@ -14,24 +14,32 @@ export interface Pt {
   y: number;
 }
 
-/**
- * Horizontal ball speed off a QB's arm rating, yards per second: a weak arm (70) about
- * 20.8, an average one (80) 23.3, a cannon (92) 26.3.
- */
-export const throwSpeed = (arm: number) => 22 + (arm - 75) * 0.25;
-
-/** Farthest a QB can throw it in the air, yards: arm 70 about 52, 80 about 61, 92 about 72. */
-export const maxThrow = (arm: number) => Math.max(40, 52 + (arm - 70) * 0.9);
+/** Horizontal ball speed off a QB's arm rating, yards per second (arm 75 is 24, arm 99 is 27.8). */
+export const throwSpeed = (arm: number) => 12 + arm * 0.16;
 
 /**
- * Seconds in the air for a throw of `dist` yards: long balls get more loft, and a throw
- * near the edge of his range has to be lofted even more (it floats, giving the defense
- * time to get under it).
+ * Farthest a QB can throw it in the air, yards: arm 75 is about 56, arm 85 about 67,
+ * arm 99 about 83. A weak arm can't reach the end zone on a Hail Mary from midfield.
  */
-export const flightTime = (dist: number, arm: number) => {
-  const strain = Math.max(0, dist / maxThrow(arm) - 0.8) * 1.2;
-  return 0.2 + (dist / throwSpeed(arm)) * (1 + dist / 140) * (1 + strain);
-};
+export const maxThrow = (arm: number) => 39 + (arm - 60) * 1.12;
+
+/**
+ * A lob (a tap) floats it with air under it; a bullet (hold the button, then let go) is a
+ * flat line drive: there sooner, but low enough for a defender in the lane to get a hand
+ * on it, harder to catch, and it can't go as far.
+ */
+export type ThrowKind = 'lob' | 'bullet';
+/** Seconds the button is held for a bullet. */
+export const BULLET_HOLD = 1.5;
+const BULLET_SPEED = 1.4;
+const BULLET_RANGE = 0.75;
+
+/** Seconds in the air for a throw of `dist` yards: long lobs get more loft. */
+export const flightTime = (dist: number, arm: number, kind: ThrowKind = 'lob') =>
+  kind === 'bullet' ? 0.12 + (dist / (throwSpeed(arm) * BULLET_SPEED)) * (1 + dist / 400) : 0.2 + (dist / throwSpeed(arm)) * (1 + dist / 140);
+
+/** Farthest a throw of this kind can go. */
+export const rangeOf = (arm: number, kind: ThrowKind = 'lob') => maxThrow(arm) * (kind === 'bullet' ? BULLET_RANGE : 1);
 
 export interface ThrowPlan {
   from: Pt;
@@ -42,25 +50,25 @@ export interface ThrowPlan {
   vz: number;
   /** True when the aim point was out of the QB's range and the ball falls short of it. */
   short: boolean;
+  kind: ThrowKind;
 }
 
 /** Plans a throw from the QB to an aim point, limited by his arm. */
-export function planThrow(from: Pt, aim: Pt, arm: number): ThrowPlan {
+export function planThrow(from: Pt, aim: Pt, arm: number, kind: ThrowKind = 'lob'): ThrowPlan {
   let dx = aim.x - from.x;
   let dy = aim.y - from.y;
   let dist = Math.hypot(dx, dy);
-  const max = maxThrow(arm);
+  const max = rangeOf(arm, kind);
   const short = dist > max;
   if (short) {
     dx *= max / dist;
     dy *= max / dist;
     dist = max;
   }
-  // Past his range it comes up short and flutters
-  const T = flightTime(dist, arm) * (short ? 1.12 : 1);
+  const T = flightTime(dist, arm, kind);
   // z(T) = CATCH_HEIGHT: RELEASE_HEIGHT + vz T - g T^2 / 2
   const vz = (CATCH_HEIGHT - RELEASE_HEIGHT + 0.5 * GRAVITY * T * T) / T;
-  return { from: { ...from }, to: { x: from.x + dx, y: from.y + dy }, T, vz, short };
+  return { from: { ...from }, to: { x: from.x + dx, y: from.y + dy }, T, vz, short, kind };
 }
 
 /** Ball position `t` seconds after release; keeps flying past the target if nobody catches it. */
@@ -82,14 +90,10 @@ export interface ThrowConditions {
   deepAccuracy: number;
   /** QB's speed when he lets it go, yards per second. */
   moving: number;
-  /** A rusher is in his face. */
+  /** A rusher is in his face (within 2 yards). */
   pressured: boolean;
-  /** How close the nearest rusher is, 0 (nobody near) to 1 (on top of him); overrides `pressured`. */
-  pressure?: number;
   /** He's hit as he throws. */
   hit: boolean;
-  /** His arm rating: a throw near the limit of his range sprays more. */
-  arm?: number;
 }
 
 /**
@@ -101,10 +105,9 @@ export interface ThrowConditions {
 export function scatter(dist: number, c: ThrowConditions): number {
   const deepShare = Math.min(1, Math.max(0, (dist - 15) / 20));
   const acc = c.accuracy * (1 - deepShare) + c.deepAccuracy * deepShare;
-  let sigma = 0.3 + dist * ((100 - acc) / 900) + Math.max(0, dist - 25) * 0.025;
+  let sigma = 0.3 + dist * ((100 - acc) / 900) + Math.max(0, dist - 20) * 0.04;
   sigma *= 1 + Math.min(1.2, c.moving / 6);
-  sigma *= 1 + 0.8 * (c.pressure ?? (c.pressured ? 1 : 0));
-  if (c.arm !== undefined) sigma *= 1 + Math.max(0, dist / maxThrow(c.arm) - 0.85) * 2.5;
+  if (c.pressured) sigma *= 1.35;
   if (c.hit) sigma *= 3;
   return sigma;
 }
