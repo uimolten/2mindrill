@@ -39,6 +39,21 @@ export interface PlayerAsset {
   scene: THREE.Object3D;
   /** The authored clips, plus derived ones: `<upper>_upper` and `<gait>_legs`. */
   clips: Map<string, THREE.AnimationClip>;
+  /** Ground covered per jog and run cycle in model meters, exported from the Blender rig. */
+  strides: { jog: number; run: number };
+}
+
+function readStrides(scene: THREE.Object3D) {
+  let strides = { jog: 1.54, run: 3.14 };
+  scene.traverse((o) => {
+    if (typeof o.userData?.strides !== 'string') return;
+    try {
+      strides = { ...strides, ...JSON.parse(o.userData.strides) };
+    } catch {
+      // keep the defaults
+    }
+  });
+  return strides;
 }
 
 export const isOneShot = (name: ClipName) => ONE_SHOT.has(name);
@@ -46,10 +61,9 @@ export const isOneShot = (name: ClipName) => ONE_SHOT.has(name);
 const boneOf = (track: THREE.KeyframeTrack) => track.name.split('.')[0];
 
 /**
- * Evens out a looping gait clip. The clips are sampled from sine-wave poses whose pelvis
- * height follows whichever leg is lower, which kinks every time the feet trade: played
- * back, the body bounces like a balloon. A few passes of circular smoothing take the
- * kinks out of every joint, and the bob is scaled down to a runner's.
+ * Evens out a looping gait clip with circular smoothing, so the loop seam and any
+ * per-frame kinks in the sampled poses don't show, and scales the pelvis bob by `bob`.
+ * The Blender rig already authors a runner's bob, so the gaits keep it (bob = 1).
  */
 function smoothLoop(clip: THREE.AnimationClip, passes: number, bob: number) {
   for (const track of clip.tracks) {
@@ -114,7 +128,7 @@ const subClip = (clip: THREE.AnimationClip, name: string, keep: (bone: string) =
 function refineClips(clips: Map<string, THREE.AnimationClip>) {
   for (const g of ['jog', 'run', 'run_carry', 'backpedal', 'pass_set']) {
     const c = clips.get(g);
-    if (c) smoothLoop(c, 3, 0.4);
+    if (c) smoothLoop(c, 1, 1);
   }
   for (const u of ['catch', 'throw'] as UpperClip[]) {
     const c = clips.get(u);
@@ -141,7 +155,7 @@ export function loadPlayerAsset(url = PLAYER_MODEL_URL): Promise<PlayerAsset | n
         gltf.scene.traverse((o) => (skinned ||= (o as THREE.SkinnedMesh).isSkinnedMesh === true));
         if (!skinned || missing.length) throw new Error(`player model is missing ${skinned ? `clips: ${missing.join(', ')}` : 'its skinned mesh'}`);
         refineClips(clips);
-        return { scene: gltf.scene, clips };
+        return { scene: gltf.scene, clips, strides: readStrides(gltf.scene) };
       })
       .catch((err) => {
         console.warn('Player model failed to load, keeping the procedural players', err);
@@ -181,6 +195,8 @@ export class GltfPlayer {
   readonly tuckSocket = new THREE.Object3D();
   readonly handSocket = new THREE.Object3D();
   readonly scale: number;
+  /** Yards covered per cycle of the jog and run clips at this player's size. */
+  readonly stride: { jog: number; run: number };
   private readonly mixer: THREE.AnimationMixer;
   private readonly actions = new Map<string, THREE.AnimationAction>();
   private readonly jersey: THREE.MeshStandardMaterial;
@@ -201,6 +217,7 @@ export class GltfPlayer {
     // The model is built for a 215 lb player; linemen get wider, receivers leaner
     const girth = 1 + (bulk - 1) * 0.55;
     this.scale = height * M_TO_YD;
+    this.stride = { jog: asset.strides.jog * this.scale, run: asset.strides.run * this.scale };
     this.root.scale.set(this.scale * girth, this.scale, this.scale * (1 + (girth - 1) * 0.7));
     this.root.add(this.body);
 

@@ -800,6 +800,8 @@ export class FieldScene {
         if (this.time - a.wantSince < 0.12) clip = a.shownClip;
       } else a.wantClip = null;
       a.shownClip = clip;
+      // Jog and run cycles cover the stride the rig was built with, so the feet don't skate
+      if (clip === 'jog' || clip === 'run' || clip === 'run_carry') rate = speed / Math.max(0.3, clip === 'jog' ? a.gltf.stride.jog : a.gltf.stride.run);
       if (rate !== undefined) {
         a.rate += (rate - a.rate) * damp(10, dt);
         rate = a.rate;
