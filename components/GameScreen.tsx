@@ -336,7 +336,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
                     <span className="hidden items-center gap-1.5 md:flex"><Key>W</Key><Key>A</Key><Key>S</Key><Key>D</Key> move</span>
                     <span className="hidden items-center gap-1.5 md:flex"><Key>Mouse</Key> aim</span>
                     <span className="hidden items-center gap-1.5 md:flex"><Key>Click</Key> lob</span>
-                    <span className="hidden items-center gap-1.5 md:flex"><Key>Hold 1.5s</Key> bullet</span>
+                    <span className="hidden items-center gap-1.5 md:flex"><Key>Hold</Key> bullet</span>
                     <span className="md:hidden">Tap to lob, hold for a bullet</span>
                     <span className="hidden text-chalk-dim md:inline">Yellow ring: open receiver</span>
                   </>

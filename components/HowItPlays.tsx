@@ -11,7 +11,7 @@ const SECTIONS = [
   },
   {
     title: 'Call it, snap it, play it',
-    body: 'Pick one of nine plays: two runs, two short, two medium and two deep passes, and a Hail Mary. You can change the call until you snap it with Space or a click. Then you’re the quarterback: W A S D to move in the pocket or scramble, the mouse to aim at any spot on the field. Click for a lob, or hold 1.5 seconds and release for a bullet: faster and flatter, but shorter. On a run, or after a catch, the keys steer the ball carrier.',
+    body: 'Pick one of nine plays: two runs, two short, two medium and two deep passes, and a Hail Mary. You can change the call until you snap it with Space or a click. Then you’re the quarterback: W A S D to move in the pocket or scramble, the mouse to aim at any spot on the field. Click for a lob, or hold the button: after half a second a bullet goes to wherever you’re aiming, faster and flatter but shorter. On a run, or after a catch, the keys steer the ball carrier.',
   },
   {
     title: 'The rush',

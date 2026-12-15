@@ -383,7 +383,7 @@ export class FieldScene {
     else if (this.live.canThrow()) this.pressAt = this.time;
   };
 
-  /** Letting go throws: a quick tap is a lob, a hold of BULLET_HOLD seconds a bullet. */
+  /** Letting go before BULLET_HOLD throws a lob; holding that long throws a bullet on its own (see drive). */
   private readonly onPointerUp = (e: PointerEvent) => {
     if (this.pressAt === null) return;
     const held = this.time - this.pressAt;
@@ -652,6 +652,12 @@ export class FieldScene {
     if (!this.pending?.live) this.snapPress = false;
     const aim = this.aim ? live.clampAim(this.aim) : null;
     live.aimFacing = aim;
+    // Held long enough: the bullet goes at once, wherever the mouse is
+    if (this.pressAt !== null && aim && this.controls && live.canThrow() && this.time - this.pressAt >= BULLET_HOLD) {
+      this.pressAt = null;
+      this.throwClick = true;
+      this.throwBullet = true;
+    }
     const input = this.controls ? { move: this.moveInput(), aim, throw: this.throwClick && Boolean(aim), bullet: this.throwBullet } : {};
     this.throwClick = false;
     this.throwBullet = false;
@@ -882,7 +888,7 @@ export class FieldScene {
     this.reticle.visible = aiming;
     this.arc.visible = aiming;
     if (aiming && live && this.aim) {
-      // Holding the button: a ring closes in on the reticle, and once it lands the throw is a bullet
+      // Holding the button: a ring closes in on the reticle, and when it lands the bullet is thrown
       const charge = this.pressAt === null ? 0 : Math.min(1, (this.time - this.pressAt) / BULLET_HOLD);
       const bullet = charge >= 1;
       this.chargeRing.visible = this.pressAt !== null && !bullet;

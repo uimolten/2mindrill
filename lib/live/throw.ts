@@ -30,7 +30,7 @@ export const maxThrow = (arm: number) => 39 + (arm - 60) * 1.12;
  */
 export type ThrowKind = 'lob' | 'bullet';
 /** Seconds the button is held for a bullet. */
-export const BULLET_HOLD = 1.5;
+export const BULLET_HOLD = 0.5;
 const BULLET_SPEED = 1.4;
 const BULLET_RANGE = 0.75;
 
