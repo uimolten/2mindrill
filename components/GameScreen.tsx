@@ -2,12 +2,14 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useAnimationControls } from 'framer-motion';
-import { GameState, DraftState, PlayResult } from '@/types/game';
-import { downAndDistance, formatClock, processPlay, yardLineLabel } from '@/lib/gameEngine';
-import { PlayScript, buildPlayScript } from '@/lib/playAnimation';
-import { Field3D } from './game/Field3D';
+import { GameState, DraftState, PlayOutcome, PlayResult } from '@/types/game';
+import { downAndDistance, formatClock, resolvePlay, yardLineLabel } from '@/lib/gameEngine';
+import { PlayId, playById } from '@/lib/playbook';
+import { LiveEvent, LivePlay } from '@/lib/live/livePlay';
+import { mulberry32 } from '@/lib/rng';
+import { Field3D, FieldMode } from './game/Field3D';
 import { Scorebug } from './game/Scorebug';
-import { PlayCallTray, PlayCall } from './game/PlayCallTray';
+import { PlayCallTray } from './game/PlayCallTray';
 import { Booth } from './game/Booth';
 import { ResultBanner, BannerData } from './game/ResultBanner';
 import { EndScreen } from './game/EndScreen';
@@ -29,8 +31,14 @@ interface GameScreenProps {
   paused?: boolean;
 }
 
+interface Called {
+  id: PlayId;
+  live: LivePlay;
+  seed: number;
+}
+
 interface InFlight {
-  script: PlayScript;
+  outcome: PlayOutcome;
   lastPlay: PlayResult;
   before: GameState;
   after: GameState;
@@ -41,29 +49,43 @@ interface InFlight {
 function bannerFor(play: PlayResult, after: GameState): BannerData {
   const spot = yardLineLabel(after.fieldPosition);
   if (play.isTouchdown) return { kind: 'td', title: 'Touchdown', sub: `${play.targetPlayerName} · ${play.yardsGained} yds` };
+  if (play.isInterception) return { kind: 'turnover', title: 'Intercepted', sub: 'The defense takes it away' };
+  if (after.endReason === 'SAFETY') return { kind: 'turnover', title: 'Safety', sub: 'Down in your own end zone' };
   if (play.isTurnoverOnDowns) return { kind: 'turnover', title: 'Turnover on downs', sub: `${play.yardsGained} yds, short of the line` };
   if (after.endReason === 'TIME_EXPIRED') return { kind: 'time', title: 'Time expires', sub: `Ball on the ${spot}` };
-  if (play.playType === 'PASS' && !play.isComplete) return { kind: 'incomplete', title: 'Incomplete', sub: `Clock stops · ${downAndDistance(after)}` };
+  if (play.isSack) return { kind: 'loss', title: 'Sacked', sub: `${play.yardsGained < 0 ? `Loss of ${-play.yardsGained} · ` : ''}${downAndDistance(after)}` };
+  if (play.playType === 'PASS' && !play.isComplete) return { kind: 'incomplete', title: play.hitWhileThrowing ? 'Hit as he throws' : 'Incomplete', sub: `Clock stops · ${downAndDistance(after)}` };
   if (play.yardsGained < 0) return { kind: 'loss', title: `Loss of ${-play.yardsGained}`, sub: `${downAndDistance(after)} at the ${spot}` };
   if (play.isFirstDown) return { kind: 'first', title: play.yardsGained >= 20 ? 'Big play' : 'First down', sub: `+${play.yardsGained} yds · ${play.targetPlayerName}` };
-  return { kind: 'gain', title: `+${play.yardsGained}`, sub: `${downAndDistance(after)} at the ${spot}` };
+  return { kind: 'gain', title: `+${play.yardsGained}`, sub: `${play.outOfBounds ? 'Out of bounds · ' : ''}${downAndDistance(after)} at the ${spot}` };
 }
 
 const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T) => Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback), ms))]);
 
+const newSeed = () => Math.floor(Math.random() * 2 ** 31);
+
+function Key({ children }: { children: React.ReactNode }) {
+  return <kbd className="inline-grid min-w-6 place-items-center bg-chalk px-1.5 py-0.5 font-cond text-xs font-black text-stands-900">{children}</kbd>;
+}
+
 export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, onUpdateGameState, onRematch, onResetGame, paused = false }) => {
+  const fieldRef = useRef<HTMLDivElement>(null);
+  const [called, setCalled] = useState<Called | null>(null);
+  const [snapped, setSnapped] = useState(false);
   const [inFlight, setInFlight] = useState<InFlight | null>(null);
-  const [playKey, setPlayKey] = useState(0);
+  const [snapSignal, setSnapSignal] = useState(0);
+  const [fieldMode, setFieldMode] = useState<FieldMode>('loading');
   const [banner, setBanner] = useState<BannerData | null>(null);
   const [showEnd, setShowEnd] = useState(false);
   const [live, setLive] = useState<Record<string, { text: string; source: string }>>({});
   const [wpHistory, setWpHistory] = useState<number[]>([]);
   const [oc, setOc] = useState<CoordinatorStatus>({ kind: 'idle' });
   const shake = useAnimationControls();
-  const busyRef = useRef(false);
 
   const isGameOver = gameState.gameStatus === 'WON' || gameState.gameStatus === 'LOST';
-  const busy = Boolean(inFlight) || isGameOver || paused;
+  // Plays can be called (and re-called) until the snap
+  const canCall = !snapped && !inFlight && !isGameOver && !paused;
+  const busy = !canCall;
   // Each coordinator request gets an id; any newer request, snap, dismissal or reset invalidates older ones
   const ocRequest = useRef(0);
   const clearOc = useCallback(() => {
@@ -83,85 +105,129 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
   useEffect(() => clearOc(), [gameState.totalPlays, clearOc]);
 
   const handleCall = useCallback(
-    (call: PlayCall) => {
-      if (busyRef.current || paused || gameState.gameStatus !== 'IN_PROGRESS') return;
-      busyRef.current = true;
-      const { updatedState, lastPlay } = processPlay(gameState, draftState, call.type, call.type === 'PASS' ? call.slot : undefined);
-      const script = buildPlayScript(lastPlay);
-      thud(70, 0.5); // "Hut!"
-      if (lastPlay.yardsGained >= 15 || lastPlay.isTouchdown) setTimeout(() => crowd(0.8, script.duration + 0.6), script.duration * 450);
-
-      // Ask for commentary at the snap so it streams in as the play ends.
-      // A quick main-thread estimate of the new win probability lets the booth react to big swings.
-      const wpBefore = wpFresh?.evaluation.current.wp;
-      const wpAfter = wpBefore === undefined ? undefined : winProbability(updatedState, draftState, { trials: 300 }).wp;
-      const commentary = streamCommentary(
-        commentaryRequest(lastPlay, gameState, updatedState, draftState, wpBefore === undefined || wpAfter === undefined ? undefined : { before: wpBefore, after: wpAfter })
-      );
-      const logId = `log-${updatedState.totalPlays}-${Date.now()}`;
-      setInFlight({ script, lastPlay, before: gameState, after: updatedState, logId, commentary });
-      setPlayKey((k) => k + 1);
-      clearOc();
+    (id: PlayId) => {
+      if (!canCall || gameState.gameStatus !== 'IN_PROGRESS') return;
+      const seed = newSeed();
+      setCalled({ id, seed, live: new LivePlay({ draft: draftState, play: playById(id), state: gameState, seed }) });
+      thud(140, 0.25);
+      // On a small screen the tray sits below the field: bring the field back into view
+      const box = fieldRef.current?.getBoundingClientRect();
+      if (box && (box.top < -40 || box.top > window.innerHeight * 0.5)) {
+        fieldRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     },
-    [gameState, draftState, wpFresh, paused, clearOc]
+    [canCall, gameState, draftState]
   );
 
-  const handlePlayEnd = useCallback(async () => {
-    if (!inFlight) return;
-    const { lastPlay, after, commentary } = inFlight;
-    const b = bannerFor(lastPlay, after);
-    setBanner(b);
-    whistle(0.3);
-    if (b.kind === 'td' || b.kind === 'turnover' || b.kind === 'time') {
-      shake.start({ x: [0, -14, 12, -8, 6, 0], y: [0, 8, -6, 4, 0], transition: { duration: 0.5 } });
-      thud(50, 0.8);
-    } else if (b.kind === 'first') {
-      thud(90, 0.5);
+  const handleSnap = useCallback(() => {
+    setSnapped(true);
+    thud(70, 0.5); // "Hut!"
+    clearOc();
+  }, [clearOc]);
+
+  const handleEvent = useCallback((e: LiveEvent) => {
+    switch (e.type) {
+      case 'sack':
+      case 'hit':
+        thud(48, 0.7);
+        break;
+      case 'tackle':
+        thud(60, 0.45);
+        whistle(0.3);
+        break;
+      case 'out_of_bounds':
+      case 'incomplete':
+      case 'drop':
+      case 'breakup':
+        whistle(0.3);
+        break;
+      case 'catch':
+        crowd(0.45, 1.2);
+        break;
+      case 'broken_tackle':
+      case 'escape':
+        crowd(0.6, 1.4);
+        break;
+      case 'touchdown':
+        crowd(1, 3);
+        break;
+      case 'interception':
+        thud(40, 0.8);
+        break;
     }
+  }, []);
 
-    // Give the stream a moment to start; if it doesn't, the engine's own description is the call
-    const streaming = await withTimeout(commentary.ready, 1500, false);
-    if (streaming) commentary.subscribe((text, source) => setLive((m) => ({ ...m, [inFlight.logId]: { text, source } })));
-    else commentary.abort();
+  const handleOutcome = useCallback(
+    async (outcome: PlayOutcome) => {
+      if (!called || inFlight) return;
+      const before = gameState;
+      const { updatedState: after, lastPlay } = resolvePlay(before, draftState, outcome, mulberry32(called.seed + 1));
 
-    onUpdateGameState({
-      ...after,
-      commentaryLog: [
-        ...after.commentaryLog,
-        {
-          id: inFlight.logId,
-          text: lastPlay.description,
-          intensity: lastPlay.callIntensity,
-          timestamp: formatClock(after.clockSeconds),
-          playDetails: `${lastPlay.playType === 'RUN' ? 'Run' : 'Pass'} · ${lastPlay.targetPlayerName} · ${lastPlay.yardsGained > 0 ? '+' : ''}${lastPlay.yardsGained} yds`,
-        },
-      ],
-    });
+      // Commentary: a quick main-thread estimate of the new win probability lets the booth react to big swings
+      const wpBefore = wpFresh?.evaluation.current.wp;
+      const wpAfter = wpBefore === undefined ? undefined : winProbability(after, draftState, { trials: 300 }).wp;
+      const commentary = streamCommentary(
+        commentaryRequest(lastPlay, before, after, draftState, wpBefore === undefined || wpAfter === undefined ? undefined : { before: wpBefore, after: wpAfter })
+      );
+      const logId = `log-${after.totalPlays}-${Date.now()}`;
+      setInFlight({ outcome, lastPlay, before, after, logId, commentary });
 
-    const over = after.gameStatus !== 'IN_PROGRESS';
-    setTimeout(() => {
-      setBanner(null);
-      if (over) {
-        setTimeout(() => setShowEnd(true), 300);
-      } else {
-        setInFlight(null);
-        busyRef.current = false;
+      const b = bannerFor(lastPlay, after);
+      setBanner(b);
+      if (b.kind === 'td' || b.kind === 'turnover' || b.kind === 'time') {
+        shake.start({ x: [0, -14, 12, -8, 6, 0], y: [0, 8, -6, 4, 0], transition: { duration: 0.5 } });
+        thud(50, 0.8);
+      } else if (b.kind === 'first') {
+        thud(90, 0.5);
       }
-    }, over ? 1900 : 1300);
-  }, [inFlight, onUpdateGameState, shake]);
+
+      // Give the stream a moment to start; if it doesn't, the engine's own description is the call
+      const streaming = await withTimeout(commentary.ready, 1500, false);
+      if (streaming) commentary.subscribe((text, source) => setLive((m) => ({ ...m, [logId]: { text, source } })));
+      else commentary.abort();
+
+      onUpdateGameState({
+        ...after,
+        commentaryLog: [
+          ...after.commentaryLog,
+          {
+            id: logId,
+            text: lastPlay.description,
+            intensity: lastPlay.callIntensity,
+            timestamp: formatClock(after.clockSeconds),
+            playDetails: `${lastPlay.playName ?? (lastPlay.playType === 'RUN' ? 'Run' : 'Pass')} · ${lastPlay.targetPlayerName} · ${lastPlay.yardsGained > 0 ? '+' : ''}${lastPlay.yardsGained} yds`,
+          },
+        ],
+      });
+
+      const over = after.gameStatus !== 'IN_PROGRESS';
+      setTimeout(() => {
+        setBanner(null);
+        if (over) {
+          setTimeout(() => setShowEnd(true), 300);
+        } else {
+          setCalled(null);
+          setSnapped(false);
+          setInFlight(null);
+        }
+      }, over ? 1900 : 1300);
+    },
+    [called, inFlight, gameState, draftState, wpFresh, onUpdateGameState, shake]
+  );
 
   const resetLocal = () => {
+    setCalled(null);
+    setSnapped(false);
     setInFlight(null);
     setBanner(null);
     setShowEnd(false);
     setLive({});
     setWpHistory([]);
     clearOc();
-    busyRef.current = false;
   };
 
   const askOc = useCallback(async () => {
-    if (busyRef.current || paused || gameState.gameStatus !== 'IN_PROGRESS') return;
+    if (!canCall || gameState.gameStatus !== 'IN_PROGRESS') return;
     const id = ++ocRequest.current;
     setOc({ kind: 'loading' });
     try {
@@ -179,7 +245,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
     } catch (e) {
       if (id === ocRequest.current) setOc({ kind: 'error', message: e instanceof Error ? e.message : 'No answer from the booth.' });
     }
-  }, [gameState, draftState, paused]);
+  }, [gameState, draftState, canCall]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -189,29 +255,85 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
     return () => window.removeEventListener('keydown', onKey);
   }, [askOc, busy]);
 
-  const runAdvice = (advice: CoordinatorAdvice) =>
-    handleCall(advice.call === 'RUN' ? { type: 'RUN' } : { type: 'PASS', slot: advice.call });
+  const runAdvice = (advice: CoordinatorAdvice) => handleCall(advice.call);
 
-  // While a play runs, the scorebug ticks from the old clock to the new one
+  // The scorebug clock runs live once the ball is snapped, then winds the hurry-up off after the whistle
   const shownState = gameState;
-  const clockFrom = inFlight ? inFlight.before.clockSeconds : gameState.clockSeconds;
-  const clockTo = inFlight ? inFlight.after.clockSeconds : gameState.clockSeconds;
+  let clockFrom = gameState.clockSeconds;
+  let clockTo = gameState.clockSeconds;
+  let clockDuration = 0;
+  if (inFlight) {
+    clockFrom = Math.max(0, inFlight.before.clockSeconds - Math.round(inFlight.outcome.playSeconds));
+    clockTo = inFlight.after.clockSeconds;
+    clockDuration = 1;
+  } else if (snapped) {
+    clockTo = Math.max(0, gameState.clockSeconds - 30);
+    clockDuration = gameState.clockSeconds - clockTo;
+  }
+  const play = called ? playById(called.id) : null;
   const won = gameState.gameStatus === 'WON';
   const progress = Math.min(1, Math.max(0, (shownState.fieldPosition - 25) / 75));
 
   return (
     <motion.div animate={shake} className="flex w-full flex-col">
       {/* Broadcast window */}
-      <div className="relative">
+      <div ref={fieldRef} className="relative scroll-mt-20">
         <Field3D
-          los={inFlight ? inFlight.before.fieldPosition : shownState.fieldPosition}
-          lineToGain={inFlight ? inFlight.before.lineOfGain : shownState.lineOfGain}
-          script={inFlight?.script ?? null}
-          playKey={playKey}
+          los={shownState.fieldPosition}
+          lineToGain={shownState.lineOfGain}
+          live={called?.live ?? null}
+          seed={called?.seed ?? 0}
+          controls={!paused && !inFlight && !isGameOver}
+          snapSignal={snapSignal}
+          gameState={gameState}
           defense={draftState.defense!}
           draft={draftState}
-          onPlayEnd={handlePlayEnd}
+          onSnap={handleSnap}
+          onEvent={handleEvent}
+          onOutcome={handleOutcome}
+          onMode={setFieldMode}
         />
+        {/* What to do now */}
+        <AnimatePresence>
+          {play && !inFlight && !paused && (
+            <motion.div
+              key={snapped ? 'live' : 'set'}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              className="pointer-events-none absolute bottom-12 right-3 z-10 flex max-w-[calc(100%-1.5rem)] justify-end md:bottom-auto md:right-6 md:top-5"
+            >
+              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-x-4 gap-y-2 bg-stands-900/85 px-4 py-2 font-cond text-sm font-semibold text-chalk backdrop-blur">
+                {!snapped ? (
+                  <>
+                    <span className="font-bold text-fd">{play.name}</span>
+                    <span className="hidden items-center gap-1.5 md:flex"><Key>Space</Key> or click the field to snap</span>
+                    <span className="md:hidden">Tap the field to snap</span>
+                    <button
+                      type="button"
+                      onClick={() => setSnapSignal((n) => n + 1)}
+                      className="bg-pylon px-3 py-1 font-cond text-sm font-black text-stands-900 hover:bg-fd focus-visible:outline focus-visible:outline-2 focus-visible:outline-fd"
+                    >
+                      Snap
+                    </button>
+                  </>
+                ) : fieldMode === '2d' ? (
+                  <span>Play running…</span>
+                ) : play.type === 'PASS' ? (
+                  <>
+                    <span className="hidden items-center gap-1.5 md:flex"><Key>W</Key><Key>A</Key><Key>S</Key><Key>D</Key> move</span>
+                    <span className="hidden items-center gap-1.5 md:flex"><Key>Mouse</Key> aim</span>
+                    <span className="hidden items-center gap-1.5 md:flex"><Key>Click</Key> throw</span>
+                    <span className="md:hidden">Tap where to throw</span>
+                    <span className="hidden text-chalk-dim md:inline">Yellow ring: open receiver</span>
+                  </>
+                ) : (
+                  <span className="flex items-center gap-1.5"><span className="hidden items-center gap-1.5 md:flex"><Key>W</Key><Key>A</Key><Key>S</Key><Key>D</Key></span> <span className="hidden md:inline">steer the runner</span><span className="md:hidden">Runner is going</span></span>
+                )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
         <div className="absolute left-3 top-3 z-10 md:left-6 md:top-5">
           <Scorebug
             defense={draftState.defense!}
@@ -219,7 +341,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
             scoreThem={21}
             clockFrom={clockFrom}
             clockTo={clockTo}
-            clockDuration={inFlight ? inFlight.script.duration : 0}
+            clockDuration={clockDuration}
             down={shownState.down}
             distance={shownState.distance}
             fieldPosition={shownState.fieldPosition}
@@ -234,7 +356,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
           </div>
           <span className="font-cond text-sm font-bold text-def">{draftState.defense!.abbr} end zone</span>
         </div>
-        <AnimatePresence>{banner && <ResultBanner key={`${playKey}-${banner.kind}`} data={banner} />}</AnimatePresence>
+        <AnimatePresence>{banner && <ResultBanner key={inFlight?.logId ?? banner.kind} data={banner} />}</AnimatePresence>
       </div>
 
       {/* Control deck */}
@@ -244,7 +366,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
             <h2 className="type-display slant text-3xl text-chalk">Call the play</h2>
             <div className="flex items-center gap-3">
               <span className="hidden font-cond text-sm font-semibold text-chalk-dim sm:inline">
-                {inFlight ? 'Play running…' : `${downAndDistance(shownState)} · Press 1–4`}
+                {snapped || inFlight ? 'Play running…' : called ? 'Change the call or snap it' : `${downAndDistance(shownState)} · Press 1–9`}
               </span>
               <AskOcButton disabled={busy} loading={oc.kind === 'loading'} onAsk={askOc} />
             </div>
@@ -255,6 +377,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
             gameState={shownState}
             disabled={busy}
             onCall={handleCall}
+            selected={called?.id ?? null}
             analytics={wpFresh?.evaluation}
             ocPick={oc.kind === 'ready' ? oc.advice.call : null}
           />

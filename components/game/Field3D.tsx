@@ -1,33 +1,56 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import type { Defense, DraftState } from '@/types/game';
-import type { PlayScript } from '@/lib/playAnimation';
+import type { Defense, DraftState, GameState, PlayOutcome } from '@/types/game';
+import type { LiveEvent, LivePlay } from '@/lib/live/livePlay';
 import type { FieldScene } from '@/lib/three/fieldScene';
+import { PlayScript, buildPlayScript } from '@/lib/playAnimation';
+import { resolvePlay, simulateOutcome } from '@/lib/gameEngine';
+import { mulberry32 } from '@/lib/rng';
+import type { PlayId } from '@/lib/playbook';
 import { BroadcastField } from './BroadcastField';
+
+export type FieldMode = 'loading' | '3d' | '2d';
 
 interface Field3DProps {
   los: number;
   lineToGain: number | null;
-  script: PlayScript | null;
-  playKey: number;
+  /** The called play: shown at the line until snapped, then run live. Null between plays. */
+  live: LivePlay | null;
+  /** Seed for this snap (the 2D fallback rolls the play with the stat engine). */
+  seed: number;
+  /** Player input on or off. */
+  controls: boolean;
+  /** Bumped by the on-screen Snap button. */
+  snapSignal: number;
+  gameState: GameState;
   defense: Defense;
   draft: DraftState;
-  onPlayEnd: () => void;
+  onSnap: () => void;
+  onEvent?: (e: LiveEvent) => void;
+  onOutcome: (o: PlayOutcome) => void;
+  onMode?: (mode: FieldMode) => void;
 }
 
 /**
- * Behind-the-offense 3D broadcast view (three.js). Falls back to the 2D field when
- * WebGL is unavailable. The scene module loads on demand so three.js stays out of
- * the initial bundle.
+ * The broadcast window. With WebGL it is the playable 3D field (three.js): the scene
+ * steps the live play and takes the player's mouse and keys. Without WebGL it falls
+ * back to the 2D field, which rolls the snapped play with the stat engine and
+ * animates the result. The scene module loads on demand so three.js stays out of the
+ * initial bundle.
  */
-export function Field3D({ los, lineToGain, script, playKey, defense, draft, onPlayEnd }: Field3DProps) {
+export function Field3D(props: Field3DProps) {
+  const { los, lineToGain, live, seed, controls, snapSignal, gameState, defense, draft } = props;
   const hostRef = useRef<HTMLDivElement>(null);
   const fadeRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<FieldScene | null>(null);
-  const latest = useRef({ los, lineToGain, script, playKey });
-  latest.current = { los, lineToGain, script, playKey };
-  const [mode, setMode] = useState<'loading' | '3d' | '2d'>('loading');
+  const latest = useRef(props);
+  latest.current = props;
+  const [mode, setMode] = useState<FieldMode>('loading');
+
+  useEffect(() => {
+    latest.current.onMode?.(mode);
+  }, [mode]);
 
   useEffect(() => {
     let alive = true;
@@ -43,7 +66,7 @@ export function Field3D({ los, lineToGain, script, playKey, defense, draft, onPl
       await loadFonts();
       if (!alive || !hostRef.current) return;
       try {
-        scene = new Scene(hostRef.current, fadeRef.current, defense, draft, latest.current);
+        scene = new Scene(hostRef.current, fadeRef.current, defense, draft, { los: latest.current.los, lineToGain: latest.current.lineToGain });
       } catch (err) {
         console.error('3D field failed to start, using the 2D field', err);
         setMode('2d');
@@ -64,25 +87,79 @@ export function Field3D({ los, lineToGain, script, playKey, defense, draft, onPl
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 3D: hand the scene the play, the lines and the controls
   useEffect(() => {
-    sceneRef.current?.setState({ los, lineToGain, script, playKey });
-  }, [los, lineToGain, script, playKey]);
+    const scene = sceneRef.current;
+    if (!scene || mode !== '3d') return;
+    scene.setPlay(live, {
+      onSnap: () => latest.current.onSnap(),
+      onEvent: (e) => latest.current.onEvent?.(e),
+      onOutcome: (o) => latest.current.onOutcome(o),
+    });
+  }, [live, mode]);
 
-  // End-of-play callback once the choreography finishes (same timing as the 2D field)
   useEffect(() => {
-    if (!script || mode === '2d') return;
-    const t = setTimeout(onPlayEnd, script.duration * 1000 + 450);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playKey, mode]);
+    if (mode === '3d') sceneRef.current?.setLines(los, lineToGain);
+  }, [los, lineToGain, mode]);
+
+  useEffect(() => {
+    if (mode === '3d') sceneRef.current?.setControls(controls);
+  }, [controls, mode]);
+
+  useEffect(() => {
+    if (snapSignal > 0 && mode === '3d') sceneRef.current?.snap();
+  }, [snapSignal, mode]);
+
+  // 2D fallback: the snapped play is rolled by the stat engine and animated
+  const [flat, setFlat] = useState<{ script: PlayScript; outcome: PlayOutcome; key: number } | null>(null);
+  const snap2d = useRef<() => void>(() => {});
+  snap2d.current = () => {
+    if (mode !== '2d' || !live || live.phase !== 'pre' || flat || !controls) return;
+    const outcome = simulateOutcome(gameState, draft, live.play.id as PlayId, mulberry32(seed));
+    const { lastPlay } = resolvePlay(gameState, draft, outcome, mulberry32(seed + 1));
+    setFlat({ script: buildPlayScript(lastPlay), outcome, key: seed });
+    latest.current.onSnap();
+  };
+  useEffect(() => {
+    if (snapSignal > 0) snap2d.current();
+  }, [snapSignal]);
+  useEffect(() => {
+    if (mode !== '2d') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.metaKey || e.ctrlKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'BUTTON')) return;
+      e.preventDefault();
+      snap2d.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mode]);
+  useEffect(() => {
+    if (!live) setFlat(null);
+  }, [live]);
 
   if (mode === '2d') {
-    return <BroadcastField los={los} lineToGain={lineToGain} script={script} playKey={playKey} defense={defense} onPlayEnd={onPlayEnd} />;
+    return (
+      <BroadcastField
+        los={los}
+        lineToGain={lineToGain}
+        script={flat?.script ?? null}
+        playKey={flat?.key ?? 0}
+        defense={defense}
+        onPlayEnd={() => flat && latest.current.onOutcome(flat.outcome)}
+      />
+    );
   }
 
   return (
-    <div className="relative h-[clamp(360px,64vh,700px)] w-full overflow-hidden bg-stands-950">
-      <div ref={hostRef} className="absolute inset-0" aria-label="3D field view" role="img" />
+    <div className="relative h-[clamp(380px,68vh,760px)] w-full overflow-hidden bg-stands-950">
+      <div
+        ref={hostRef}
+        className={`absolute inset-0 ${live && controls ? 'cursor-crosshair' : ''}`}
+        aria-label="3D field. Space or click to snap, W A S D to move, mouse to aim, click to throw."
+        role="application"
+      />
       {/* Cut to black between plays */}
       <div ref={fadeRef} className="pointer-events-none absolute inset-0 bg-stands-950" style={{ opacity: 0 }} />
       {mode === 'loading' && (

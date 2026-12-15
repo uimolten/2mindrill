@@ -1,5 +1,6 @@
-import { DraftState, GameState, TargetReceiver } from '@/types/game';
-import { completionProbability, processPlay, receiverForSlot, isDesperationSituation, isHailMarySituation } from './gameEngine';
+import { DraftState, GameState } from '@/types/game';
+import { isHailMarySituation, processPlay } from './gameEngine';
+import { PLAY_IDS, PlayId } from './playbook';
 import { Rng, mulberry32, hashString } from './rng';
 
 /**
@@ -13,8 +14,9 @@ import { Rng, mulberry32, hashString } from './rng';
  * server as a tool for the AI offensive coordinator (app/api/coordinator).
  */
 
-export type CallId = 'RUN' | TargetReceiver;
-export const CALL_IDS: CallId[] = ['RUN', 'WR1', 'WR2', 'TE'];
+/** A play call is a playbook play. */
+export type CallId = PlayId;
+export const CALL_IDS: CallId[] = PLAY_IDS;
 
 export interface Estimate {
   /** Win probability, 0-1. */
@@ -61,37 +63,47 @@ export function situationSeed(state: GameState, salt = ''): number {
   return hashString(`${state.fieldPosition}|${state.clockSeconds}|${state.down}|${state.distance}|${state.totalPlays}|${salt}`);
 }
 
+/** Picks from weighted options with one random number. */
+function weighted(options: [CallId, number][], rng: Rng): CallId {
+  let r = rng() * options.reduce((a, [, w]) => a + w, 0);
+  for (const [call, w] of options) {
+    r -= w;
+    if (r <= 0) return call;
+  }
+  return options[options.length - 1][0];
+}
+
 /**
  * The rollout policy: a plausible coach, not an optimal one. It keeps simulated
- * drives realistic (run in short yardage, throw when behind the chains or the
- * clock) and adds randomness so the model doesn't assume one fixed script.
+ * drives realistic (run in short yardage, work the sideline and take shots when the
+ * clock is short, heave it with nothing left) and adds randomness so the model
+ * doesn't assume one fixed script.
  */
-export function rolloutPolicy(state: GameState, draft: DraftState, rng: Rng): CallId {
-  const receivers: TargetReceiver[] = ['WR1', 'WR2', 'TE'];
-  const weights = receivers.map((slot) => {
-    const rec = receiverForSlot(draft, slot);
-    return rec && draft.qb && draft.defense ? Math.max(1, completionProbability(draft.qb, rec, draft.defense)) : 1;
-  });
-
-  const pickReceiver = (): TargetReceiver => {
-    const total = weights.reduce((a, b) => a + b, 0);
-    let r = rng() * total;
-    for (let i = 0; i < receivers.length; i++) {
-      r -= weights[i];
-      if (r <= 0) return receivers[i];
-    }
-    return 'WR1';
-  };
-
-  if (isHailMarySituation(state) || isDesperationSituation(state)) return pickReceiver();
-
+export function rolloutPolicy(state: GameState, _draft: DraftState, rng: Rng): CallId {
+  const toGo = 100 - state.fieldPosition;
+  const clock = state.clockSeconds;
+  if (isHailMarySituation(state) || (clock <= 9 && toGo > 25)) return 'hail_mary';
+  const hurry = clock < 45;
+  const goalLine = toGo <= 10;
   const shortYardage = state.distance <= 3;
-  const runShare = shortYardage ? 0.6 : state.clockSeconds < 45 ? 0.1 : 0.35;
-  return rng() < runShare ? 'RUN' : pickReceiver();
+  const run = shortYardage ? 2.2 : hurry ? 0.25 : 1.1;
+  return weighted(
+    [
+      ['inside_zone', run * 0.6],
+      ['stretch', run * 0.4],
+      ['slants', goalLine ? 1.4 : 0.8],
+      ['quick_outs', hurry ? 1.3 : 0.7],
+      ['dagger', goalLine ? 0.3 : 0.8],
+      ['comebacks', hurry ? 1.2 : 0.6],
+      ['four_verts', goalLine ? 0.2 : clock < 30 && toGo > 35 ? 1.2 : 0.35],
+      ['post_dig', goalLine ? 0.2 : 0.4],
+    ],
+    rng
+  );
 }
 
 export function applyCall(state: GameState, draft: DraftState, call: CallId, rng: Rng) {
-  return processPlay(state, draft, call === 'RUN' ? 'RUN' : 'PASS', call === 'RUN' ? undefined : call, rng);
+  return processPlay(state, draft, call, rng);
 }
 
 /** Plays out one drive. Returns whether it ended in a touchdown and the first play's yards. */

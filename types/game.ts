@@ -19,6 +19,71 @@ export interface Player {
   /** 50-99 overall rating, computed from percentile rank within position. */
   ovr?: number;
   tier?: Tier;
+  /** Season totals behind the ratings (lib/data/add_season_stats.js). */
+  season?: SeasonDetail;
+  /** 40-yard dash at the NFL combine, seconds. */
+  forty?: number;
+  /** 0-99 ratings for that season, from lib/attributes.ts. */
+  attrs?: Attributes;
+}
+
+/** Season totals from nflverse; which fields are set depends on the position. */
+export interface SeasonDetail {
+  games: number;
+  attempts?: number | null;
+  interceptions?: number | null;
+  sacks?: number | null;
+  /** Charted from 2006 on; null before. */
+  airYards?: number | null;
+  /** Completion % over expected, charted from 2006 on. */
+  cpoe?: number | null;
+  completions20?: number | null;
+  carries?: number | null;
+  rushYards?: number | null;
+  runs10?: number | null;
+  runs20?: number | null;
+  fumblesLost?: number | null;
+  targets?: number | null;
+  receptions?: number | null;
+  receivingYards?: number | null;
+  yardsAfterCatch?: number | null;
+  catches20?: number | null;
+}
+
+/**
+ * Madden-style 0-99 ratings for one player-season. Every player gets every rating;
+ * the ones his position doesn't use sit at a neutral value.
+ */
+export interface Attributes {
+  /** Top speed. */
+  speed: number;
+  /** Short and intermediate ball placement (QB). */
+  accuracy: number;
+  /** Ball placement on throws past 20 yards (QB). */
+  deepAccuracy: number;
+  /** How far and how fast the ball travels (QB). */
+  arm: number;
+  /** Escaping the rush and running with it (QB). */
+  mobility: number;
+  /** Hands. */
+  catching: number;
+  /** Making tacklers miss in space. */
+  elusiveness: number;
+  /** Running through contact. */
+  power: number;
+  /** Separation at the top of routes. */
+  routeRunning: number;
+}
+
+/** How a defense plays, from its season. */
+export interface DefenseScheme {
+  /** Share of dropbacks with five or more rushers. */
+  blitzRate: number;
+  /** Mix of coverages called on a normal down (sums to 1). */
+  coverage: { man: number; cover2: number; cover3: number };
+  /** Team sacks and interceptions that season. */
+  sacks: number;
+  interceptions: number;
 }
 
 export type Tier = 'LEGEND' | 'GOLD' | 'SILVER' | 'BRONZE';
@@ -35,6 +100,7 @@ export interface Defense {
   runDefRating: number; // multiplier e.g. 0.85 (stout) to 1.15 (porous)
   passDefRating: number;// multiplier e.g. 0.82 (shut-down) to 1.18 (vulnerable)
   description: string;
+  scheme?: DefenseScheme;
 }
 
 export type DraftSlotKey = 'qb' | 'rb' | 'wr1' | 'wr2' | 'te';
@@ -50,8 +116,32 @@ export interface DraftState {
 }
 
 export type PlayType = 'RUN' | 'PASS';
-export type TargetReceiver = 'WR1' | 'WR2' | 'TE';
-export type BallCarrierSlot = 'RB' | TargetReceiver;
+export type TargetReceiver = 'WR1' | 'WR2' | 'TE' | 'RB';
+export type BallCarrierSlot = 'QB' | TargetReceiver;
+
+/**
+ * What happened on a snap, before the rules are applied: who ended up with the ball,
+ * where, and how long it took. The live game and the statistical engine both produce
+ * one; resolvePlay (lib/gameEngine.ts) turns it into the next game state.
+ */
+export interface PlayOutcome {
+  playId: string;
+  kind: 'run' | 'catch' | 'incomplete' | 'sack' | 'scramble' | 'interception';
+  /** Who had the ball at the whistle, or the intended receiver of an incomplete or picked pass. */
+  carrier: BallCarrierSlot;
+  /** Yards from the line of scrimmage to where the play ended (0 on an incompletion). */
+  yards: number;
+  /** Seconds from the snap to the whistle. */
+  playSeconds: number;
+  /** The carrier went out of bounds (the clock stops). */
+  outOfBounds: boolean;
+  /** The QB was hit as he threw. */
+  hitWhileThrowing?: boolean;
+  /** How far past the line the ball was thrown. */
+  airYards?: number;
+  /** Tackles the carrier broke or made miss. */
+  brokenTackles?: number;
+}
 
 export interface PlayResult {
   playType: PlayType;
@@ -68,6 +158,14 @@ export interface PlayResult {
   isTurnoverOnDowns: boolean;
   description: string;
   callIntensity: 'LOW' | 'MEDIUM' | 'HIGH' | 'TOUCHDOWN';
+  /** Playbook play that was called (lib/playbook.ts). */
+  playId?: string;
+  playName?: string;
+  isSack?: boolean;
+  isScramble?: boolean;
+  isInterception?: boolean;
+  outOfBounds?: boolean;
+  hitWhileThrowing?: boolean;
 }
 
 export interface GameState {
@@ -77,7 +175,7 @@ export interface GameState {
   distance: number;      // Yards needed for 1st down
   lineOfGain: number;    // Current fieldPosition + distance
   gameStatus: 'DRAFTING' | 'IN_PROGRESS' | 'WON' | 'LOST';
-  endReason?: 'TOUCHDOWN' | 'TURNOVER_ON_DOWNS' | 'TIME_EXPIRED';
+  endReason?: 'TOUCHDOWN' | 'TURNOVER_ON_DOWNS' | 'TIME_EXPIRED' | 'INTERCEPTION' | 'SAFETY';
   playHistory: PlayResult[];
   commentaryLog: {
     id: string;

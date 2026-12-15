@@ -179,12 +179,13 @@ export class GltfPlayer {
 
   /**
    * Crossfades to a clip. `cyclesPerSecond` sets the playback rate of looping
-   * clips (strides per second for gaits); one-shots play at their authored speed.
+   * clips (strides per second for gaits); one-shots play at their authored speed
+   * unless `speed` scales them (to land a release frame on a given moment).
    */
-  play(name: ClipName, opts: { cyclesPerSecond?: number; fade?: number } = {}) {
+  play(name: ClipName, opts: { cyclesPerSecond?: number; fade?: number; speed?: number } = {}) {
     const next = this.action(name);
     const clip = next.getClip();
-    next.timeScale = opts.cyclesPerSecond !== undefined && !ONE_SHOT.has(name) ? Math.min(3, opts.cyclesPerSecond * clip.duration) : 1;
+    next.timeScale = ONE_SHOT.has(name) ? (opts.speed ?? 1) : opts.cyclesPerSecond !== undefined ? Math.min(3, opts.cyclesPerSecond * clip.duration) : 1;
     if (name === this.current) return;
     const prev = this.current ? this.action(this.current) : null;
     const fade = opts.fade ?? (ONE_SHOT.has(name) ? 0.12 : 0.2);

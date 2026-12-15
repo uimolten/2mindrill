@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { DEFENSE, OFFENSE, PlayScript, buildPlayScript, sampleTrack } from '@/lib/playAnimation';
-import { ROLES, pickTackler } from '@/lib/three/choreography';
 import { processPlay } from '@/lib/gameEngine';
+import { PLAY_IDS } from '@/lib/playbook';
 import type { PlayResult } from '@/types/game';
 import { mulberry32 } from '@/lib/rng';
 import { draft, live } from './fixtures';
 
 describe('buildPlayScript', () => {
   it('animates all 22 players plus the ball with sorted keyframes', () => {
-    const { lastPlay } = processPlay(live(), draft(), 'PASS', 'WR1', mulberry32(3));
+    const { lastPlay } = processPlay(live(), draft(), 'dagger', mulberry32(3));
     const script = buildPlayScript(lastPlay);
     expect(script.tracks).toHaveLength(OFFENSE.length + DEFENSE.length + 1);
     for (const t of script.tracks) {
@@ -20,7 +20,7 @@ describe('buildPlayScript', () => {
 
   it('ends the ball carrier at the spot the engine reported', () => {
     for (let s = 0; s < 40; s++) {
-      const { lastPlay, updatedState } = processPlay(live(), draft(), s % 2 ? 'RUN' : 'PASS', 'TE', mulberry32(s));
+      const { lastPlay, updatedState } = processPlay(live(), draft(), s % 2 ? 'inside_zone' : 'post_dig', mulberry32(s));
       if (lastPlay.playType === 'PASS' && !lastPlay.isComplete) continue;
       const script = buildPlayScript(lastPlay);
       const carrier = script.tracks.find((t) => t.id === script.carrierId)!;
@@ -71,8 +71,7 @@ const topSpeed = (s: PlayScript, id: string) => {
 
 /** A spread of engine plays: runs and passes to every slot from all over the field. */
 const enginePlays = () => {
-  const slots = ['WR1', 'WR2', 'TE'] as const;
-  return Array.from({ length: 240 }, (_, s) => processPlay(live({ fieldPosition: 20 + (s % 60) }), draft(), s % 3 ? 'PASS' : 'RUN', slots[Math.floor(s / 3) % 3], mulberry32(s)).lastPlay);
+  return Array.from({ length: 270 }, (_, s) => processPlay(live({ fieldPosition: 20 + (s % 60) }), draft(), PLAY_IDS[s % PLAY_IDS.length], mulberry32(s)).lastPlay);
 };
 const fixtures = [
   play({ playType: 'RUN', targetSlot: 'RB', yardsGained: 4 }),
@@ -86,6 +85,23 @@ const fixtures = [
   play({ isHailMary: true, startFieldPosition: 50, isTouchdown: true, yardsGained: 50 }),
 ];
 const CAP: Record<string, number> = { DL: 6.5, LB: 7.5, DB: 8.5 };
+const ROLES: Record<string, 'DL' | 'LB' | 'DB'> = { de1: 'DL', dt1: 'DL', dt2: 'DL', de2: 'DL', lb1: 'LB', lb2: 'LB', lb3: 'LB', cb1: 'DB', cb2: 'DB', s1: 'DB', s2: 'DB' };
+/** The defender closest to the ball carrier at the tackle. */
+function pickTackler(s: PlayScript): string | null {
+  const tT = s.events.tackleT;
+  if (tT === undefined || !s.carrierId) return null;
+  const c = at(s, s.carrierId, tT);
+  let best: string | null = null;
+  let bd = Infinity;
+  for (const id of DEFENSE) {
+    const d = dist(at(s, id, tT), c);
+    if (d < bd) {
+      bd = d;
+      best = id;
+    }
+  }
+  return best;
+}
 
 describe('defensive pursuit', () => {
   const scripts = [...enginePlays(), ...fixtures].map(buildPlayScript);

@@ -167,7 +167,25 @@ export function buildPlayScript(play: PlayResult): PlayScript {
     push(id, { t: at(0.3), x: p.x + push1, y: p.y + jitter(seed, i, 0.4) }, { t: END, x: p.x + push1 * 1.3, y: p.y + jitter(seed, i + 9, 0.6) });
   });
 
-  if (play.playType === 'RUN') {
+  if (play.targetSlot === 'QB') {
+    // Sack or scramble: the QB keeps it. A sack drags him down in the pocket; a scramble escapes outside
+    carrierId = 'qb';
+    const q0 = { t: 0, ...f.qb };
+    const route: Leg[] = play.isSack
+      ? [{ x: S - 7.5, y: 0, min: at(0.3) }, { x: S - 7.6, y: 0.4, min: at(0.8) }, { x: F, y: 0.8, min: at(1.05) }]
+      : [{ x: S - 7.5, y: 0, min: at(0.3) }, { x: S - 6.5, y: -4.5, min: at(0.5) }, { x: F, y: -8, min: base }];
+    const legs = pace(q0, route, CARRIER_SPEED);
+    push('qb', ...legs);
+    const last = legs[legs.length - 1];
+    tackleAt = { x: F, y: last.y, t: last.t };
+    total = last.t + (play.isSack ? at(0.15) : 0);
+    ballY = last.y;
+    ball = [{ t: 0, x: S, y: 0, z: 0.2 }, { t: at(0.06), x: S - 5, y: 0, z: 1.4 }, ...legs.map((w) => ({ ...w, z: 1.2 }))];
+    push('rb', { t: at(0.35), x: S - 5, y: 2.5 }, { t: END, x: S - 4.5, y: 2 });
+    push('te', { t: at(0.6), x: S + 8, y: 7 }, { t: END, x: S + 11, y: 8 });
+    push('wr1', { t: at(0.6), x: S + 10, y: -19 }, { t: END, x: S + 14, y: -17 });
+    push('wr2', { t: at(0.6), x: S + 10, y: 16 }, { t: END, x: S + 14, y: 14 });
+  } else if (play.playType === 'RUN') {
     carrierId = 'rb';
     const handoff = at(0.16);
     sec.handoff = handoff;
@@ -271,11 +289,11 @@ export function buildPlayScript(play: PlayResult): PlayScript {
     S,
     D: duration,
     seed,
-    run: play.playType === 'RUN',
+    run: play.playType === 'RUN' || carrierId === 'qb',
     track: byId,
     chase: byId(chaseId),
-    possession: carrierId ? toSec(play.playType === 'RUN' ? sec.handoff! : sec.catch!) : Infinity,
-    readBase: toSec(play.playType === 'RUN' ? sec.handoff! : sec.release!),
+    possession: carrierId ? toSec(carrierId === 'qb' ? 0 : play.playType === 'RUN' ? sec.handoff! : sec.catch!) : Infinity,
+    readBase: toSec(sec.handoff ?? sec.release ?? at(0.3)),
     ballY,
     cover,
     mode: play.isTouchdown ? 'td' : carrierId ? 'tackle' : 'incomplete',
@@ -287,7 +305,7 @@ export function buildPlayScript(play: PlayResult): PlayScript {
     tracks: [...offense, ...defense, toTrack('ball', 'ball', normalize(ball))],
     carrierId,
     cameraFrom: S,
-    cameraTo: play.isComplete || play.playType === 'RUN' ? F : S,
+    cameraTo: play.isComplete || play.playType === 'RUN' || carrierId === 'qb' ? F : S,
     events,
   };
 }

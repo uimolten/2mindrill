@@ -8,6 +8,7 @@ import { z } from 'zod';
 
 const name = z.string().trim().min(1).max(80);
 const pct = z.number().min(0).max(100);
+const rating = z.number().min(0).max(99);
 
 export const PlayerSchema = z.object({
   id: z.string().max(80),
@@ -22,6 +23,19 @@ export const PlayerSchema = z.object({
   catchPct: pct,
   accolades: z.string().max(200).optional(),
   ovr: z.number().optional(),
+  attrs: z
+    .object({
+      speed: rating,
+      accuracy: rating,
+      deepAccuracy: rating,
+      arm: rating,
+      mobility: rating,
+      catching: rating,
+      elusiveness: rating,
+      power: rating,
+      routeRunning: rating,
+    })
+    .optional(),
 });
 
 export const DefenseSchema = z.object({
@@ -35,6 +49,14 @@ export const DefenseSchema = z.object({
   runDefRating: z.number().min(0.3).max(2),
   passDefRating: z.number().min(0.3).max(2),
   description: z.string().max(400),
+  scheme: z
+    .object({
+      blitzRate: z.number().min(0).max(1),
+      coverage: z.object({ man: z.number().min(0).max(1), cover2: z.number().min(0).max(1), cover3: z.number().min(0).max(1) }),
+      sacks: z.number().min(0).max(100),
+      interceptions: z.number().min(0).max(60),
+    })
+    .optional(),
 });
 
 export const DraftSchema = z.object({
@@ -53,7 +75,7 @@ export const SituationSchema = z.object({
   distance: z.number().int().min(1).max(100),
   lineOfGain: z.number().int().min(0).max(100),
   gameStatus: z.enum(['IN_PROGRESS', 'WON', 'LOST']),
-  endReason: z.enum(['TOUCHDOWN', 'TURNOVER_ON_DOWNS', 'TIME_EXPIRED']).optional(),
+  endReason: z.enum(['TOUCHDOWN', 'TURNOVER_ON_DOWNS', 'TIME_EXPIRED', 'INTERCEPTION', 'SAFETY']).optional(),
   totalPlays: z.number().int().min(0).max(200),
   totalYards: z.number().int().min(-100).max(500),
 });
@@ -62,12 +84,18 @@ export const CommentaryRequestSchema = z.object({
   play: z.object({
     playType: z.enum(['RUN', 'PASS']),
     targetPlayerName: name,
-    yardsGained: z.number().int().min(-20).max(100),
+    yardsGained: z.number().int().min(-30).max(100),
     isComplete: z.boolean(),
     isTouchdown: z.boolean(),
     isFirstDown: z.boolean(),
     isTurnoverOnDowns: z.boolean(),
     isHailMary: z.boolean().optional(),
+    playName: z.string().max(40).optional(),
+    isSack: z.boolean().optional(),
+    isScramble: z.boolean().optional(),
+    isInterception: z.boolean().optional(),
+    outOfBounds: z.boolean().optional(),
+    hitWhileThrowing: z.boolean().optional(),
   }),
   before: SituationSchema,
   after: SituationSchema,

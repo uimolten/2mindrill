@@ -1,16 +1,25 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import type { Defense, DraftState, Player } from '@/types/game';
-import { DEFENSE, OFFENSE, PlayScript, SpriteId, Track, formation, sampleTrack } from '@/lib/playAnimation';
+import type { Defense, DraftState, Player, PlayOutcome } from '@/types/game';
+import { DEFENSE, OFFENSE, formation } from '@/lib/playAnimation';
+import type { Actor as SimActor, ActorId, LiveEvent, LivePlay } from '@/lib/live/livePlay';
+import { WINDUP } from '@/lib/live/livePlay';
+import { ballAt } from '@/lib/live/throw';
+import type { Pt } from '@/lib/live/throw';
 import { PlayerLook, PlayerModel, Pose } from './player';
-import { CATCH_REACH, ClipName, GltfPlayer, THROW_RELEASE, loadPlayerAsset } from './gltfPlayer';
+import { ClipName, GltfPlayer, THROW_RELEASE, loadPlayerAsset } from './gltfPlayer';
 import * as P from './poses';
 import { Stadium, W } from './stadium';
 import { HOUSE_UNIFORM, roadUniform, uniformFor } from './uniforms';
 import { nameTagTexture } from './textures';
-import { ROLES, Role, ballHolder, flightPoint, fallProgress, pickTackler } from './choreography';
 
-type Id = Exclude<SpriteId, 'ball'>;
+type Id = ActorId;
+export type Role = 'OL' | 'C' | 'QB' | 'RB' | 'WR' | 'TE' | 'DL' | 'LB' | 'DB';
+
+export const ROLES: Record<Id, Role> = {
+  lt: 'OL', lg: 'OL', c: 'C', rg: 'OL', rt: 'OL', te: 'TE', wr1: 'WR', wr2: 'WR', qb: 'QB', rb: 'RB',
+  de1: 'DL', dt1: 'DL', dt2: 'DL', de2: 'DL', lb1: 'LB', lb2: 'LB', lb3: 'LB', cb1: 'DB', cb2: 'DB', s1: 'DB', s2: 'DB',
+};
 
 interface Actor {
   id: Id;
@@ -22,7 +31,6 @@ interface Actor {
   gltf: GltfPlayer | null;
   look: PlayerLook;
   pos: THREE.Vector2;
-  vel: THREE.Vector2;
   yaw: number;
   phase: number;
   pose: Pose;
@@ -30,14 +38,18 @@ interface Actor {
   tag?: THREE.Sprite;
 }
 
-export interface FieldState {
-  los: number;
-  lineToGain: number | null;
-  script: PlayScript | null;
-  playKey: number;
+/** What the live play tells the page. */
+export interface FieldHooks {
+  onSnap?: () => void;
+  onEvent?: (e: LiveEvent) => void;
+  /** Once the whistle has blown and the tableau has held for a beat. */
+  onOutcome?: (o: PlayOutcome) => void;
 }
 
-type Mode = 'pre' | 'play' | 'post';
+/** Colors from the broadcast palette. */
+const FD = new THREE.Color('#FFD400');
+const PYLON = new THREE.Color('#FF6A13');
+const CHALK = new THREE.Color('#F2F0E6');
 
 const SKILL: Partial<Record<Id, keyof DraftState>> = { qb: 'qb', rb: 'rb', wr1: 'wr1', wr2: 'wr2', te: 'te' };
 const damp = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
@@ -46,6 +58,10 @@ const angleLerp = (a: number, b: number, t: number) => {
   if (d < -Math.PI) d += Math.PI * 2;
   return a + d * t;
 };
+/** Field facing (0 = downfield) to model yaw (the model faces +Z at yaw 0). */
+const yawOf = (facing: number) => Math.PI - facing;
+/** Seconds the tableau holds after the whistle before the page hears about it. */
+const HOLD_AFTER_WHISTLE = 1.15;
 
 export function webglAvailable(): boolean {
   try {
@@ -57,11 +73,12 @@ export function webglAvailable(): boolean {
 }
 
 /**
- * The 3D broadcast view: stadium, 22 players and the ball, driven by the same
- * PlayScript keyframes as the 2D view. Each frame it samples every player's track,
- * derives speed and heading, and picks what each player is doing (stance, gait, block,
- * throw, catch, tackle). The Blender model (public/models/player.glb) plays the matching
- * animation clip; until it loads, or if it fails, the procedural rig eases toward a pose.
+ * The 3D broadcast view. Between plays it shows the formation at the line; once a
+ * play is called it renders that LivePlay: the defense shows its look, the player
+ * snaps it (Space or a click), moves whoever has the ball with WASD, aims with the
+ * mouse and clicks to throw. Every frame it steps the simulation and maps each
+ * simulated player's position, facing and action onto the Blender model's clips (or
+ * the procedural rig until the model file loads).
  */
 export class FieldScene {
   private readonly renderer: THREE.WebGLRenderer;
@@ -78,28 +95,47 @@ export class FieldScene {
   private time = 0;
   private disposed = false;
 
-  private mode: Mode = 'pre';
-  private state: FieldState;
-  private tracks = new Map<string, Track>();
-  private playStart = 0;
-  private releaseFrom: THREE.Vector3 | null = null;
-  private tackler: Id | null = null;
+  private los: number;
+  private lineToGain: number | null;
+  private live: LivePlay | null = null;
+  private hooks: FieldHooks = {};
+  private pending: { live: LivePlay | null; hooks: FieldHooks } | null = null;
+  private outcomeSentFor: LivePlay | null = null;
+  private whistleSeenAt: number | null = null;
   private resetAt: number | null = null;
   private fade = 0;
   private fadeTarget = 0;
-  private pendingLos: number;
   private lastFocus = new THREE.Vector3();
+
+  // Input
+  private controls = true;
+  private readonly keys = new Set<string>();
+  private aim: Pt | null = null;
+  private throwClick = false;
+  private snapPress = false;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+
+  // Throw overlays
+  private readonly reticle = new THREE.Group();
+  private readonly reticleRing: THREE.Mesh;
+  private readonly reticleBeam: THREE.Mesh;
+  private readonly arc: THREE.Line;
+  private readonly landing: THREE.Mesh;
+  private readonly runnerRing: THREE.Mesh;
+  private readonly openRings = new Map<Id, THREE.Mesh>();
+  private ballPrev = new THREE.Vector3();
 
   constructor(
     private readonly host: HTMLElement,
     private readonly fadeEl: HTMLElement | null,
     defense: Defense,
     draft: DraftState,
-    initial: FieldState,
+    initial: { los: number; lineToGain: number | null },
     autoplay = true,
   ) {
-    this.state = initial;
-    this.pendingLos = initial.los;
+    this.los = initial.los;
+    this.lineToGain = initial.lineToGain;
     const r = (this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }));
     r.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     r.shadowMap.enabled = true;
@@ -108,6 +144,7 @@ export class FieldScene {
     r.toneMappingExposure = 0.95;
     r.outputColorSpace = THREE.SRGBColorSpace;
     r.domElement.style.display = 'block';
+    r.domElement.style.touchAction = 'none';
     host.appendChild(r.domElement);
 
     const s = this.scene;
@@ -144,15 +181,244 @@ export class FieldScene {
     this.ball = this.buildBall();
     s.add(this.ball);
 
+    // Aim reticle: a ring on the turf with a beam of light standing on it
+    const flat = (inner: number, outer: number, color: THREE.Color, opacity: number) => {
+      const m = new THREE.Mesh(
+        new THREE.RingGeometry(inner, outer, 48),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
+      );
+      m.rotation.x = -Math.PI / 2;
+      m.renderOrder = 5;
+      return m;
+    };
+    this.reticleRing = flat(0.85, 1.12, FD, 0.95);
+    const dot = flat(0, 0.18, FD, 0.95);
+    this.reticleBeam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.05, 0.05, 5, 8, 1, true),
+      new THREE.MeshBasicMaterial({ color: FD, transparent: true, opacity: 0.45, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }),
+    );
+    this.reticleBeam.position.y = 2.5;
+    this.reticle.add(this.reticleRing, dot, this.reticleBeam);
+    this.reticle.position.y = 0.04;
+    this.reticle.visible = false;
+    s.add(this.reticle);
+
+    this.arc = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(Array.from({ length: 40 }, () => new THREE.Vector3())),
+      new THREE.LineDashedMaterial({ color: FD, dashSize: 0.7, gapSize: 0.45, transparent: true, opacity: 0.9, depthWrite: false, toneMapped: false }),
+    );
+    this.arc.frustumCulled = false;
+    this.arc.visible = false;
+    s.add(this.arc);
+
+    this.landing = flat(0.9, 1.25, FD, 0.85);
+    this.landing.visible = false;
+    s.add(this.landing);
+
+    this.runnerRing = flat(0.55, 0.75, CHALK, 0.75);
+    this.runnerRing.visible = false;
+    s.add(this.runnerRing);
+
+    for (const id of ['wr1', 'wr2', 'te', 'rb'] as Id[]) {
+      const ring = flat(0.7, 0.95, FD, 0.8);
+      ring.visible = false;
+      this.openRings.set(id, ring);
+      s.add(ring);
+    }
+
     this.buildTeams(defense, draft);
-    this.placeFormation(initial.los);
-    this.stadium.setLines(initial.los, initial.lineToGain);
+    this.placeFormation();
+    this.stadium.setLines(this.los, this.lineToGain);
     this.aimCamera(1, true);
 
     this.resize();
+    this.listen();
     if (autoplay) this.loop();
     void this.useModelFile();
   }
+
+  // ------------------------------------------------------------------ public API
+
+  /**
+   * Shows a called play at the line (pre-snap) and runs it once snapped. Pass null to
+   * end the current play: the scene holds the final tableau a moment, cuts to black
+   * and comes back at the new line of scrimmage.
+   */
+  setPlay(live: LivePlay | null, hooks: FieldHooks = {}) {
+    if (live === this.live) {
+      this.hooks = hooks;
+      return;
+    }
+    if (live === null) {
+      if (this.live) this.cutTo({ live: null, hooks });
+      return;
+    }
+    // A new call while the last play is still on the field waits for the cut
+    if (this.resetAt !== null || (this.live && this.live.phase !== 'pre')) {
+      this.cutTo({ live, hooks });
+      return;
+    }
+    this.live = live;
+    this.hooks = hooks;
+    this.outcomeSentFor = null;
+    this.whistleSeenAt = null;
+    this.snapPress = false;
+    this.stadium.setLines(live.los, this.lineToGain);
+  }
+
+  /** Line of scrimmage and line to gain for the next snap. */
+  setLines(los: number, lineToGain: number | null) {
+    const moved = los !== this.los;
+    this.los = los;
+    this.lineToGain = lineToGain;
+    if (!this.live && this.resetAt === null) {
+      if (moved) this.cutTo({ live: null, hooks: {} }, 0);
+      else this.stadium.setLines(los, lineToGain);
+    }
+  }
+
+  /** Turns the player's controls off (between plays, under a banner, while paused). */
+  setControls(on: boolean) {
+    this.controls = on;
+    if (!on) {
+      this.keys.clear();
+      this.throwClick = false;
+      this.snapPress = false;
+    }
+  }
+
+  /** Snaps the called play (the on-screen button does this too). */
+  snap() {
+    this.snapPress = true;
+  }
+
+  /** Advances by fixed steps and renders once (tests and tooling). */
+  step(seconds: number, fps = 60) {
+    for (let i = 0; i < Math.round(seconds * fps); i++) {
+      this.time += 1 / fps;
+      this.update(1 / fps);
+    }
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  resize() {
+    const w = this.host.clientWidth || 800;
+    const h = this.host.clientHeight || 450;
+    this.renderer.setSize(w, h, false);
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.camera.aspect = w / h;
+    // Narrow screens need a wider lens to keep the formation in frame
+    this.camera.fov = this.camera.aspect < 1 ? 66 : this.camera.aspect < 1.5 ? 54 : 46;
+    this.camera.updateProjectionMatrix();
+  }
+
+  dispose() {
+    this.disposed = true;
+    cancelAnimationFrame(this.raf);
+    this.unlisten();
+    this.actors.forEach((a) => {
+      a.model.dispose();
+      if (a.tag) {
+        (a.tag.material as THREE.SpriteMaterial).map?.dispose();
+        a.tag.material.dispose();
+      }
+    });
+    const overlays: (THREE.Mesh | THREE.Line)[] = [this.arc, this.landing, this.runnerRing, ...(this.reticle.children as THREE.Mesh[])];
+    this.openRings.forEach((r) => overlays.push(r));
+    overlays.forEach((o) => {
+      o.geometry.dispose();
+      (o.material as THREE.Material).dispose();
+    });
+    this.stadium.dispose();
+    this.scene.environment?.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+
+  // ------------------------------------------------------------------ input
+
+  private readonly onKeyDown = (e: KeyboardEvent) => {
+    if (!this.controls || !this.live || e.metaKey || e.ctrlKey || e.altKey) return;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+    const k = e.code;
+    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(k)) {
+      this.keys.add(k);
+      e.preventDefault();
+    } else if (k === 'Space') {
+      e.preventDefault();
+      // A call made during the cut to black is waiting in `pending`; the snap waits with it
+      if (this.live.phase === 'pre' || this.pending?.live) this.snapPress = true;
+    }
+  };
+
+  private readonly onKeyUp = (e: KeyboardEvent) => {
+    this.keys.delete(e.code);
+  };
+
+  private readonly onBlur = () => this.keys.clear();
+
+  private readonly onPointerMove = (e: PointerEvent) => {
+    this.aim = this.fieldPoint(e);
+  };
+
+  private readonly onPointerDown = (e: PointerEvent) => {
+    if (e.button !== 0 || !this.controls || !this.live) return;
+    this.aim = this.fieldPoint(e);
+    if (this.live.phase === 'pre' || this.pending?.live) this.snapPress = true;
+    else if (this.live.canThrow()) this.throwClick = true;
+  };
+
+  private readonly onPointerLeave = (e: PointerEvent) => {
+    // A mouse leaving the field hides the reticle; a touch keeps its last aim
+    if (e.pointerType === 'mouse') this.aim = null;
+  };
+
+  private listen() {
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
+    const c = this.renderer.domElement;
+    c.addEventListener('pointermove', this.onPointerMove);
+    c.addEventListener('pointerdown', this.onPointerDown);
+    c.addEventListener('pointerleave', this.onPointerLeave);
+  }
+
+  private unlisten() {
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
+    const c = this.renderer.domElement;
+    c.removeEventListener('pointermove', this.onPointerMove);
+    c.removeEventListener('pointerdown', this.onPointerDown);
+    c.removeEventListener('pointerleave', this.onPointerLeave);
+  }
+
+  /** Where on the turf the pointer is, in field yards. */
+  private fieldPoint(e: PointerEvent): Pt | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const hit = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(this.ground, hit)) return null;
+    return { x: -hit.z, y: hit.x };
+  }
+
+  /** WASD / arrows as a field direction: W is downfield, D toward the right sideline. */
+  private moveInput(): Pt | null {
+    let x = 0;
+    let y = 0;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) x += 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) x -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) y += 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) y -= 1;
+    if (!x && !y) return null;
+    const l = Math.hypot(x, y);
+    return { x: x / l, y: y / l };
+  }
+
+  // ------------------------------------------------------------------ setup
 
   /**
    * Swaps the procedural players for the Blender model once its file loads. Until
@@ -176,15 +442,6 @@ export class FieldScene {
       this.scene.add(next.root);
       next.play(this.stanceClip(a), { fade: 0 });
     });
-  }
-
-  /** Advances the simulation by fixed steps and renders once (tests and tooling). */
-  step(seconds: number, fps = 60) {
-    for (let i = 0; i < Math.round(seconds * fps); i++) {
-      this.time += 1 / fps;
-      this.update(1 / fps);
-    }
-    this.renderer.render(this.scene, this.camera);
   }
 
   private buildBall(): THREE.Group {
@@ -223,7 +480,7 @@ export class FieldScene {
         seed: seed++ * 7919,
       };
       const model = new PlayerModel(look);
-      const actor: Actor = { id, role, offense, model, gltf: null, look, pos: new THREE.Vector2(), vel: new THREE.Vector2(), yaw: offense ? Math.PI : 0, phase: seed, pose: P.STAND, seed };
+      const actor: Actor = { id, role, offense, model, gltf: null, look, pos: new THREE.Vector2(), yaw: offense ? Math.PI : 0, phase: seed, pose: P.STAND, seed };
       if (player) {
         const tex = nameTagTexture(player.name.split(' ').slice(-1)[0], player.jerseyNumber);
         const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true, toneMapped: false }));
@@ -237,18 +494,17 @@ export class FieldScene {
     }
   }
 
-  private placeFormation(los: number) {
-    const f = formation(los);
+  /** Everyone to their spots: the live play's alignment if one is called, the base formation otherwise. */
+  private placeFormation() {
+    const f = formation(this.los);
     this.actors.forEach((a) => {
-      a.pos.set(f[a.id].x, f[a.id].y);
-      a.vel.set(0, 0);
+      const sim = this.live?.actors.get(a.id);
+      a.pos.set(sim ? sim.x : f[a.id].x, sim ? sim.y : f[a.id].y);
       a.yaw = a.offense ? Math.PI : 0;
       a.pose = this.stance(a);
       a.model.body.rotation.set(0, 0, 0);
       a.gltf?.play(this.stanceClip(a), { fade: 0 });
     });
-    this.tackler = null;
-    this.releaseFrom = null;
   }
 
   private stance(a: Actor): Pose {
@@ -290,71 +546,37 @@ export class FieldScene {
     }
   }
 
-  setState(next: FieldState) {
-    const prev = this.state;
-    this.state = next;
-    if (next.script && next.playKey !== prev.playKey) {
-      this.startPlay(next.script);
-    } else if (!next.script && prev.script) {
-      // Play over: hold the tableau, then cut to the next snap
-      this.mode = 'post';
-      this.pendingLos = next.los;
-      this.resetAt = this.time + 1.1;
-    } else if (!next.script && next.los !== prev.los && this.mode === 'pre') {
-      this.pendingLos = next.los;
-      this.resetAt = this.time;
-    }
-    if (this.mode === 'pre') this.stadium.setLines(next.los, next.lineToGain);
-  }
-
-  private startPlay(script: PlayScript) {
-    // A play can arrive before the cut to the new formation finished
-    if (this.resetAt !== null) {
-      this.placeFormation(script.cameraFrom);
-      this.resetAt = null;
-      this.fadeTarget = 0;
-    }
-    this.mode = 'play';
-    this.tracks = new Map(script.tracks.map((t) => [t.id, t]));
-    this.playStart = this.time;
-    this.releaseFrom = null;
-    this.tackler = pickTackler(script);
-    this.stadium.setLines(script.cameraFrom, this.state.lineToGain);
-    this.stadium.setExcitement(0.3);
-  }
-
-  resize() {
-    const w = this.host.clientWidth || 800;
-    const h = this.host.clientHeight || 450;
-    this.renderer.setSize(w, h, false);
-    this.renderer.domElement.style.width = '100%';
-    this.renderer.domElement.style.height = '100%';
-    this.camera.aspect = w / h;
-    // Narrow screens need a wider lens to keep the formation in frame
-    this.camera.fov = this.camera.aspect < 1 ? 66 : this.camera.aspect < 1.5 ? 54 : 44;
-    this.camera.updateProjectionMatrix();
-  }
+  // ------------------------------------------------------------------ frame
 
   private loop = () => {
     this.raf = requestAnimationFrame(this.loop);
-    const dt = Math.min(0.05, this.clock.getDelta());
+    // Capped so a stall doesn't jump the play, but high enough that a slow device keeps real time
+    const dt = Math.min(0.1, this.clock.getDelta());
     this.time += dt;
     this.update(dt);
     this.renderer.render(this.scene, this.camera);
   };
 
-  private update(dt: number) {
-    const script = this.state.script;
-    const t = this.mode === 'play' && script ? (this.time - this.playStart) / script.duration : this.mode === 'post' ? 1.6 : 0;
+  /** Hold the tableau, fade to black, then come back with `next` (or the base formation). */
+  private cutTo(next: { live: LivePlay | null; hooks: FieldHooks }, hold = 0.35) {
+    this.pending = next;
+    if (this.resetAt === null) this.resetAt = this.time + hold;
+  }
 
+  private update(dt: number) {
     // Cut between plays: fade out, re-spot the ball, fade in
     if (this.resetAt !== null && this.time >= this.resetAt) {
       this.fadeTarget = 1;
       if (this.fade > 0.97) {
-        this.mode = 'pre';
+        const next = this.pending ?? { live: null, hooks: {} };
+        this.pending = null;
         this.resetAt = null;
-        this.placeFormation(this.pendingLos);
-        this.stadium.setLines(this.state.los, this.state.lineToGain);
+        this.live = next.live;
+        this.hooks = next.hooks;
+        this.outcomeSentFor = null;
+        this.whistleSeenAt = null;
+        this.placeFormation();
+        this.stadium.setLines(this.live?.los ?? this.los, this.lineToGain);
         this.stadium.setExcitement(0.15);
         this.aimCamera(1, true);
         this.fadeTarget = 0;
@@ -363,160 +585,167 @@ export class FieldScene {
     this.fade += (this.fadeTarget - this.fade) * damp(this.fadeTarget ? 14 : 7, dt);
     if (this.fadeEl) this.fadeEl.style.opacity = this.fade.toFixed(3);
 
-    const f = this.mode === 'pre' ? formation(this.state.los) : null;
+    const live = this.resetAt === null || this.fade < 0.5 ? this.live : null;
+    if (live) this.drive(live, dt);
+
+    const f = formation(this.los);
     this.actors.forEach((a) => {
-      const track = this.tracks.get(a.id);
-      const target = this.mode === 'pre' ? f![a.id] : track ? sampleTrack(track, Math.min(t, 1)) : { x: a.pos.x, y: a.pos.y };
-      const vx = (target.x - a.pos.x) / dt;
-      const vy = (target.y - a.pos.y) / dt;
-      if (this.mode === 'pre') a.vel.set(0, 0);
-      else a.vel.lerp(new THREE.Vector2(vx, vy), damp(12, dt));
-      a.pos.set(target.x, target.y);
-      this.animateActor(a, t, dt);
+      const sim = this.live?.actors.get(a.id);
+      if (sim && this.live!.phase !== 'pre') a.pos.set(sim.x, sim.y);
+      else {
+        // Pre-snap: slide into the called alignment (the defense shows its look)
+        const to = sim ?? f[a.id];
+        a.pos.lerp(new THREE.Vector2(to.x, to.y), damp(4, dt));
+      }
+      this.animateActor(a, sim ?? null, dt);
     });
 
-    this.updateBall(t, dt);
-    if (script && this.mode === 'play') this.crowdFor(script, t);
+    this.updateBall(dt);
+    this.updateOverlays(dt);
     this.stadium.update(dt, this.time);
     this.aimCamera(dt, false);
   }
 
-  private crowdFor(script: PlayScript, t: number) {
-    const e = script.events;
-    if (e.touchdown && t > 0.7) this.stadium.setExcitement(1);
-    else if (e.playType === 'PASS' && e.releaseT && t > e.releaseT) this.stadium.setExcitement(0.6);
+  /** Feeds the player's input to the live play, steps it and reacts to what happened. */
+  private drive(live: LivePlay, dt: number) {
+    if (live.phase === 'pre') {
+      if (this.snapPress && this.controls) {
+        live.snap();
+        this.hooks.onSnap?.();
+        this.stadium.setExcitement(0.3);
+      }
+      this.snapPress = false;
+      this.throwClick = false;
+      for (const e of live.drainEvents()) this.hooks.onEvent?.(e);
+      return;
+    }
+    if (!this.pending?.live) this.snapPress = false;
+    const aim = this.aim ? live.clampAim(this.aim) : null;
+    live.aimFacing = aim;
+    const input = this.controls ? { move: this.moveInput(), aim, throw: this.throwClick && Boolean(aim) } : {};
+    this.throwClick = false;
+    live.step(dt, input);
+    for (const e of live.drainEvents()) {
+      if (e.type === 'throw') this.stadium.setExcitement(0.6);
+      else if (e.type === 'touchdown' || e.type === 'interception') this.stadium.setExcitement(1);
+      else if (e.type === 'catch' || e.type === 'sack' || e.type === 'broken_tackle') this.stadium.setExcitement(0.8);
+      this.hooks.onEvent?.(e);
+    }
+    if (live.outcome && this.outcomeSentFor !== live) {
+      if (this.whistleSeenAt === null) this.whistleSeenAt = this.time;
+      if (this.time - this.whistleSeenAt >= HOLD_AFTER_WHISTLE) {
+        this.outcomeSentFor = live;
+        this.hooks.onOutcome?.(live.outcome);
+      }
+    }
   }
 
-  private animateActor(a: Actor, t: number, dt: number) {
-    const script = this.state.script;
-    const e = script?.events;
-    const speed = a.vel.length();
-    const natural = a.offense ? Math.PI : 0;
+  private animateActor(a: Actor, sim: SimActor | null, dt: number) {
+    const live = this.live;
+    const pre = !live || live.phase === 'pre' || !sim;
+    const speed = sim && !pre ? Math.hypot(sim.vx, sim.vy) : 0;
     const k = Math.min(1, Math.max(0, (speed - 1.5) / 6.5));
     const cycle = 1.5 + 0.27 * speed;
     a.phase += ((speed * dt) / cycle) * Math.PI * 2;
-
-    // Heading: face where you run, except backpedaling or shuffling in a pass set
-    const moveYaw = Math.atan2(a.vel.y, -a.vel.x);
-    const facingDot = a.offense ? a.vel.x : -a.vel.x;
-    const backpedal = this.mode === 'play' && speed > 0.6 && facingDot < -0.35 * speed && (a.role === 'DB' || a.role === 'LB' || a.role === 'OL' || a.role === 'C' || a.role === 'QB');
-    let wantYaw = a.yaw;
-    if (this.mode === 'pre') wantYaw = natural;
-    else if (backpedal) wantYaw = natural;
-    else if (speed > 1.2) wantYaw = moveYaw;
+    const gaitRate = speed / cycle;
 
     let pose: Pose;
-    let fall = 0;
-    let crouch = 0;
-    // Clip for the Blender model, chosen by the same logic as the procedural pose
     let clip: ClipName;
     let rate: number | undefined;
-    const gaitRate = speed / cycle;
-    // Timings below are in seconds: play length now grows with the yards covered
-    const secs = (x: number) => (script ? x * script.duration : 0);
-    const since = (x: number | undefined) => (x === undefined ? -1 : secs(t - x));
-    const isCarrier = script && ballHolder(script, t) === a.id && secs(t) > 0.2;
+    let oneShotSpeed: number | undefined;
+    let fall = 0;
+    let crouch = 0;
+    let wantYaw = a.offense ? Math.PI : 0;
 
-    if (this.mode === 'pre') {
+    if (pre) {
       clip = this.stanceClip(a);
       pose = this.stance(a);
       // Breathing and small shifts while set
       const b = Math.sin(this.time * 2.1 + a.seed) * 0.025;
       pose = { ...pose, spine: [(pose.spine?.[0] ?? 0) + b, 0, 0] };
+      if (sim) wantYaw = yawOf(sim.facing);
     } else {
-      const lineman = a.role === 'OL' || a.role === 'C' || a.role === 'DL';
-      const engageFor = e?.playType === 'RUN' ? 1.3 : Math.max(2.2, secs(e?.releaseT ?? 0) + 0.3);
-      const engaged = lineman && secs(t) < engageFor && this.nearestOpponent(a) < 1.6;
-      if (secs(t) < 0.08 && a.id !== 'qb') {
-        pose = this.stance(a);
-        clip = this.stanceClip(a);
-      } else if (engaged) {
-        pose = P.blockPose(this.time * 9 + a.seed, a.offense === (e?.playType === 'RUN') ? 1 : 0.4);
-        clip = 'block';
-        rate = 9 / (Math.PI * 2);
-      } else if (backpedal) {
-        pose = P.backpedalPose(a.phase, Math.min(1, speed / 5), a.role === 'OL' || a.role === 'C' ? 0.8 : 0.5);
-        clip = a.role === 'OL' || a.role === 'C' ? 'pass_set' : 'backpedal';
-        rate = gaitRate;
-      } else if (speed < 0.7) {
-        pose = t > 1.05 ? (a.offense ? P.STAND : P.HANDS_ON_HIPS) : P.blend(P.STAND, P.stance2(0.3), 0.6);
-        clip = t > 1.05 ? (a.offense ? 'idle' : 'hands_on_hips') : 'stance_2pt';
-      } else {
-        pose = P.runPose(a.phase, k);
-        clip = k < 0.3 ? 'jog' : 'run';
-        rate = gaitRate;
+      wantYaw = yawOf(sim.facing);
+      const since = live!.time - sim.actionAt;
+      switch (sim.action) {
+        case 'stance':
+          clip = this.stanceClip(a);
+          pose = this.stance(a);
+          break;
+        case 'idle':
+          clip = 'idle';
+          pose = P.STAND;
+          break;
+        case 'hips':
+          clip = 'hands_on_hips';
+          pose = P.HANDS_ON_HIPS;
+          break;
+        case 'backpedal':
+          clip = 'backpedal';
+          pose = P.backpedalPose(a.phase, Math.min(1, speed / 5), 0.5);
+          rate = gaitRate;
+          break;
+        case 'pass_set':
+          clip = 'pass_set';
+          pose = P.backpedalPose(a.phase, Math.min(1, speed / 5), 0.8);
+          rate = Math.max(0.6, gaitRate);
+          break;
+        case 'block':
+          clip = 'block';
+          pose = P.blockPose(this.time * 9 + a.seed, a.offense ? 1 : 0.6);
+          rate = 9 / (Math.PI * 2);
+          break;
+        case 'qb_hold':
+          clip = 'qb_hold';
+          pose = P.overlay(P.STAND, P.QB_HOLD, 1);
+          break;
+        case 'throw':
+          // The sim releases the ball WINDUP seconds in; speed the clip so its release frame lands there
+          clip = 'throw';
+          oneShotSpeed = THROW_RELEASE / WINDUP;
+          pose = P.overlay(P.STAND, P.throwPose(Math.min(1, since / (WINDUP * 1.6))), 1);
+          break;
+        case 'catch':
+          clip = 'catch';
+          pose = P.overlay(P.runPose(a.phase, k), P.CATCH_REACH, 1);
+          break;
+        case 'dive':
+          clip = 'dive';
+          fall = Math.min(1, since / 0.45) * 0.85;
+          pose = P.blend(P.runPose(a.phase, k), P.DIVE, Math.min(1, fall * 1.4));
+          break;
+        case 'tackle':
+          clip = 'tackle';
+          fall = Math.min(1, since / 0.5) * 0.95;
+          pose = P.blend(P.overlay(P.runPose(a.phase, k), P.TACKLE_WRAP, 1), P.DOWN, Math.min(1, fall * 1.1));
+          break;
+        case 'fall':
+          clip = 'fall';
+          fall = Math.min(1, since / 0.55);
+          pose = P.blend(P.STAND, P.DOWN, Math.min(1, fall * 1.3));
+          break;
+        case 'celebrate':
+          clip = 'celebrate';
+          pose = P.overlay(P.STAND, P.CELEBRATE, 1);
+          crouch = -Math.max(0, Math.sin(this.time * 9)) * 0.12;
+          rate = 9 / (Math.PI * 2);
+          break;
+        default:
+          clip = k < 0.3 ? 'jog' : 'run';
+          pose = P.runPose(a.phase, k);
+          rate = gaitRate;
       }
-
-      // Upper-body actions
-      if (a.id === 'qb' && e) {
-        if (e.playType === 'PASS' && e.releaseT !== undefined) {
-          const u = (since(e.releaseT) + 0.27) / 0.38;
-          pose = P.overlay(pose, u < 0 ? P.QB_HOLD : P.throwPose(Math.min(1, u * 0.8 + 0.05)), 1);
-          // The clip's release frame lands on the release moment
-          const throwFor = since(e.releaseT) + THROW_RELEASE;
-          if (throwFor >= 0 && throwFor < 1.6) {
-            clip = 'throw';
-            rate = undefined;
-          } else if (throwFor < 0 && speed < 0.7) clip = 'qb_hold';
-          if (u >= 0 && u < 1.6) wantYaw = Math.atan2((this.targetPoint()?.y ?? 0) - a.pos.y, -((this.targetPoint()?.x ?? a.pos.x + 10) - a.pos.x));
-        } else if (e.handoffT !== undefined) {
-          const u = (since(e.handoffT) + 0.18) / 0.28;
-          if (u < 1) {
-            pose = P.overlay(pose, P.QB_HOLD, 1);
-            if (speed < 0.7) clip = 'qb_hold';
-          }
-          else if (u < 1.8) pose = P.overlay(pose, { shL: [-1.2, 0, 0.6], elL: [-0.3, 0, 0] }, 1);
-        }
-      }
-      if (isCarrier && a.id !== 'qb') {
+      if (sim.carry && (clip === 'run' || clip === 'jog')) {
+        clip = 'run_carry';
         pose = P.overlay(pose, P.CARRY_TUCK, 1);
-        if (clip === 'run' || clip === 'jog') clip = 'run_carry';
       }
-      if (e?.targetId === a.id && e.catchT !== undefined && since(e.catchT) > -0.38 && since(e.catchT) < 0.14) pose = P.overlay(pose, P.CATCH_REACH, 1);
-      if (e?.targetId === a.id && e.catchT !== undefined && since(e.catchT) > -CATCH_REACH && since(e.catchT) < 0.25) {
-        clip = 'catch';
-        rate = undefined;
-      }
-      if (e?.targetId === a.id && !e.complete && e.catchT !== undefined && since(e.catchT) > 0) {
-        // Ball just out of reach: lay out for it
-        fall = Math.min(1, since(e.catchT) / 0.45) * 0.85;
-        if (fall > 0.2) pose = P.blend(pose, P.DIVE, Math.min(1, fall * 1.4));
-        clip = 'dive';
-      }
-      if (a.role === 'DL' && e?.playType === 'PASS' && e.releaseT && t > e.releaseT - 0.06 && t < e.releaseT + 0.12) pose = P.overlay(pose, P.RUSH_HANDS, 1);
-
-      // Tackle: carrier goes down, the tackler dives
-      if (e?.tackleT !== undefined && script) {
-        if (isCarrier || (t > 1 && a.id === script.carrierId)) {
-          fall = fallProgress(since(e.tackleT) + 0.15);
-          if (fall > 0) {
-            pose = P.blend(pose, P.DOWN, Math.min(1, fall * 1.3));
-            clip = 'fall';
-          }
-        } else if (a.id === this.tackler) {
-          const dive = fallProgress(since(e.tackleT) + 0.22);
-          if (dive > 0) {
-            pose = P.blend(P.overlay(pose, P.TACKLE_WRAP, 1), P.DOWN, Math.min(1, dive * 1.1));
-            fall = dive * 0.95;
-            clip = 'tackle';
-            const c = this.actors.get(script.carrierId as Id);
-            if (c) wantYaw = Math.atan2(c.pos.y - a.pos.y, -(c.pos.x - a.pos.x));
-          }
-        }
-      }
-      // Touchdown: ball carrier celebrates in the end zone
-      if (e?.touchdown && script && a.id === script.carrierId && a.pos.x >= 100.5) {
-        pose = P.overlay(pose, P.CELEBRATE, 1);
-        crouch = -Math.max(0, Math.sin(this.time * 9)) * 0.12;
-        clip = 'celebrate';
-        rate = 9 / (Math.PI * 2);
-      }
+      if (a.role === 'DL' && sim.action === 'run' && live!.ball.mode === 'air' && live!.time - live!.ball.releasedAt < 0.2) pose = P.overlay(pose, P.RUSH_HANDS, 1);
     }
 
-    a.yaw = angleLerp(a.yaw, wantYaw, damp(this.mode === 'pre' ? 30 : 9, dt));
+    a.yaw = angleLerp(a.yaw, wantYaw, damp(pre ? 12 : 18, dt));
     if (a.gltf) {
       // Clips carry the whole motion, falls included
-      a.gltf.play(clip, { cyclesPerSecond: rate });
+      a.gltf.play(clip, { cyclesPerSecond: rate, speed: oneShotSpeed });
       a.gltf.update(dt);
     } else {
       a.pose = P.blend(a.pose, pose, damp(fall > 0 ? 9 : 15, dt));
@@ -527,7 +756,7 @@ export class FieldScene {
     a.model.root.rotation.y = a.yaw;
 
     if (a.tag) {
-      const show = this.mode === 'pre' && this.fade < 0.5;
+      const show = pre && this.fade < 0.5;
       const mat = a.tag.material as THREE.SpriteMaterial;
       mat.opacity += ((show ? 1 : 0) - mat.opacity) * damp(8, dt);
       a.tag.visible = mat.opacity > 0.02;
@@ -535,101 +764,169 @@ export class FieldScene {
     }
   }
 
-  private nearestOpponent(a: Actor): number {
-    let best = Infinity;
-    this.actors.forEach((b) => {
-      if (b.offense === a.offense) return;
-      const d = a.pos.distanceTo(b.pos);
-      if (d < best) best = d;
-    });
-    return best;
-  }
-
-  private targetPoint(): { x: number; y: number } | null {
-    const e = this.state.script?.events;
-    if (!e?.targetId || e.catchT === undefined) return null;
-    const tr = this.tracks.get(e.targetId);
-    return tr ? sampleTrack(tr, e.catchT) : null;
-  }
-
   private readonly tmp = new THREE.Vector3();
   private readonly tmpQ = new THREE.Quaternion();
+  private readonly fwd = new THREE.Vector3(0, 0, 1);
 
-  private updateBall(t: number, dt: number) {
-    const script = this.state.script;
+  private updateBall(dt: number) {
+    const live = this.live;
     const b = this.ball;
-    if (this.mode === 'pre' || !script) {
+    if (!live || live.phase === 'pre') {
       // On the turf under the center, laces up, pointing downfield
-      b.position.copy(W(this.state.los + 0.15, 0, 0.11));
+      b.position.copy(W((live?.los ?? this.los) + 0.15, 0, 0.11));
       b.rotation.set(0, 0, 0);
+      this.ballPrev.copy(b.position);
       return;
     }
-    const holder = ballHolder(script, t);
-    if (holder === 'track' || holder === 'flight') {
-      let p: THREE.Vector3;
-      if (holder === 'flight') {
-        const e = script.events;
-        if (!this.releaseFrom) this.releaseFrom = this.handPos('qb').clone();
-        const tp = this.targetPoint()!;
-        const u = (t - e.releaseT!) / (e.catchT! - e.releaseT!);
-        const catchAt = W(tp.x, tp.y, e.complete ? 1.5 * this.actors.get(e.targetId as Id)!.model.scale : 1.1);
-        p = flightPoint(this.releaseFrom, catchAt, u);
-      } else {
-        const s = sampleTrack(this.tracks.get('ball')!, Math.min(t, 1));
-        p = W(s.x, s.y, Math.max(0.11, s.z));
+    const s = live.ball;
+    if (s.mode === 'held' && s.holder) {
+      const a = this.actors.get(s.holder);
+      const sim = live.actors.get(s.holder);
+      if (a && sim) {
+        const inHands = s.holder === 'qb' && !sim.carry ? true : sim.action === 'catch' && live.time - sim.actionAt < 0.3;
+        const socket = inHands ? a.model.handSocket : a.model.tuckSocket;
+        socket.getWorldPosition(b.position);
+        socket.getWorldQuaternion(b.quaternion);
+        this.ballPrev.copy(b.position);
+        return;
       }
-      const v = this.tmp.copy(p).sub(b.position);
-      if (v.lengthSq() > 1e-6) {
-        // Nose along the flight path, with a tight spiral
-        this.tmpQ.setFromUnitVectors(new THREE.Vector3(0, 0, 1), v.normalize());
-        b.quaternion.slerp(this.tmpQ, damp(20, dt));
-        b.rotateZ(dt * 40);
-      }
-      b.position.copy(p);
-      return;
     }
-    const a = this.actors.get(holder as Id);
-    if (!a) return;
-    const socket = holder === 'qb' || (script.events.playType === 'PASS' && holder === script.events.targetId && t < (script.events.catchT ?? 0) + 0.06) ? a.model.handSocket : a.model.tuckSocket;
-    socket.getWorldPosition(b.position);
-    socket.getWorldQuaternion(b.quaternion);
+    const p = W(s.x, s.y, Math.max(0.11, s.z));
+    if (s.mode === 'snap' && s.z < 0.5) p.y = Math.max(p.y, 0.2);
+    const v = this.tmp.copy(p).sub(this.ballPrev);
+    if (v.lengthSq() > 1e-6 && s.mode !== 'dead') {
+      // Nose along the flight path, with a tight spiral
+      this.tmpQ.setFromUnitVectors(this.fwd, v.normalize());
+      b.quaternion.slerp(this.tmpQ, damp(20, dt));
+      if (s.mode === 'air') b.rotateZ(dt * 40);
+    }
+    b.position.copy(p);
+    this.ballPrev.copy(p);
   }
 
-  private handPos(id: Id): THREE.Vector3 {
-    const a = this.actors.get(id)!;
-    return a.model.handSocket.getWorldPosition(new THREE.Vector3());
+  /** Reticle, throw arc, landing spot, open-receiver rings and the marker under whoever you control. */
+  private updateOverlays(dt: number) {
+    const live = this.resetAt === null ? this.live : null;
+    const aiming = Boolean(live && this.controls && live.canThrow() && this.aim);
+    this.reticle.visible = aiming;
+    this.arc.visible = aiming;
+    if (aiming && live && this.aim) {
+      const plan = live.previewThrow(this.aim);
+      const color = plan.short ? PYLON : FD;
+      this.reticle.position.set(plan.to.y, 0.04, -plan.to.x);
+      const pulse = 1 + Math.sin(this.time * 7) * 0.06;
+      this.reticle.scale.setScalar(pulse);
+      this.reticle.children.forEach((c) => ((c as THREE.Mesh).material as THREE.MeshBasicMaterial).color.copy(color));
+      const attr = this.arc.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const qbHand = this.actors.get('qb')!.model.handSocket.getWorldPosition(new THREE.Vector3());
+      for (let i = 0; i < attr.count; i++) {
+        const u = i / (attr.count - 1);
+        const q = ballAt(plan, u * plan.T);
+        // Start from the QB's hand, settle onto the simulated flight
+        const w = W(q.x, q.y, q.z);
+        if (u < 0.15) w.lerp(qbHand, 1 - u / 0.15);
+        attr.setXYZ(i, w.x, w.y, w.z);
+      }
+      attr.needsUpdate = true;
+      this.arc.geometry.computeBoundingSphere();
+      this.arc.computeLineDistances();
+      (this.arc.material as THREE.LineDashedMaterial).color.copy(color);
+    }
+
+    // Where the ball in the air will come down
+    const flight = live && live.ball.mode === 'air' && live.ball.plan;
+    this.landing.visible = Boolean(flight);
+    if (flight) {
+      this.landing.position.set(flight.to.y, 0.05, -flight.to.x);
+      this.landing.scale.setScalar(1 + Math.sin(this.time * 10) * 0.12);
+    }
+
+    // How open each receiver is while you hold the ball
+    const reading = Boolean(live && live.phase === 'live' && live.ball.holder === 'qb' && live.ball.mode === 'held' && live.play.type === 'PASS');
+    const routeRunners = new Set(reading && live ? live.receivers().map((r) => r.id) : []);
+    this.openRings.forEach((ring, id) => {
+      const on = routeRunners.has(id);
+      ring.visible = on;
+      if (!on || !live) return;
+      const r = live.actors.get(id)!;
+      const sep = live.separation(id);
+      const mat = ring.material as THREE.MeshBasicMaterial;
+      mat.color.copy(sep > 3 ? FD : sep > 1.6 ? CHALK : PYLON);
+      mat.opacity = sep > 3 ? 0.9 : 0.55;
+      ring.position.set(r.y, 0.05, -r.x);
+    });
+
+    // Whoever the keys move
+    const me = live && this.controls && live.phase === 'live' ? live.controlled() : null;
+    this.runnerRing.visible = Boolean(me);
+    if (me) {
+      const a = this.actors.get(me.id)!;
+      this.runnerRing.position.set(a.pos.y, 0.05, -a.pos.x);
+    }
+    void dt;
   }
 
   private aimCamera(dt: number, snap: boolean) {
     const portrait = this.camera.aspect < 1;
-    const back = portrait ? 17 : this.camera.aspect < 1.5 ? 14.5 : 13;
-    const height = portrait ? 9.5 : 6.6;
-    let fx = this.state.los;
+    const live = this.live;
+    let fx = live?.los ?? this.los;
     let fy = 0;
-    let fh = 0;
-    if (this.mode !== 'pre' && this.state.script) {
-      this.lastFocus.copy(this.ball.position);
-      fx = -this.ball.position.z;
-      fy = this.ball.position.x;
-      fh = this.ball.position.y;
-      fx = Math.max(fx, this.state.script.cameraFrom - 3);
-    } else if (this.mode === 'pre' && this.resetAt === null) {
-      fx = this.state.los;
+    let back = portrait ? 17 : this.camera.aspect < 1.5 ? 14.5 : 13;
+    let height = portrait ? 9.5 : 6.6;
+    let ahead = 3.5;
+    let lookH = 0.6;
+    let rate = 2;
+    if (live && live.phase !== 'pre' && this.resetAt === null) {
+      const s = live.ball;
+      const holder = s.holder ? live.actors.get(s.holder) : null;
+      rate = 3.2;
+      if ((s.mode === 'held' || s.mode === 'snap') && (s.holder === 'qb' || s.mode === 'snap') && live.play.type === 'PASS' && !live.controlled()?.carry) {
+        // Dropping back: high behind the QB, the whole field in front of him to aim at
+        const qb = live.qb;
+        fx = qb.x;
+        fy = qb.y * 0.6;
+        back = portrait ? 15 : 10.5;
+        height = portrait ? 12 : 9;
+        ahead = portrait ? 14 : 17;
+        lookH = 0;
+      } else if (s.mode === 'air' && s.plan) {
+        // Follow the ball toward where it comes down
+        const u = Math.min(1, (live.time - s.releasedAt) / s.plan.T);
+        fx = s.plan.from.x + (s.plan.to.x - s.plan.from.x) * (0.35 + 0.65 * u);
+        fy = s.plan.from.y + (s.plan.to.y - s.plan.from.y) * (0.35 + 0.65 * u);
+        back = portrait ? 16 : 12;
+        height = portrait ? 10 : 7.5;
+        ahead = 7;
+        rate = 2.6;
+      } else if (holder) {
+        fx = holder.x;
+        fy = holder.y;
+        back = portrait ? 15 : 11.5;
+        height = portrait ? 9 : 6.4;
+        ahead = 6;
+      } else {
+        fx = s.x;
+        fy = s.y;
+        ahead = 4;
+      }
+      if (live.phase === 'dead') {
+        rate = 1.6;
+        back += 2;
+      }
+      this.lastFocus.set(fx, fy, 0);
     } else if (this.resetAt !== null) {
-      fx = -this.lastFocus.z;
-      fy = this.lastFocus.x;
+      fx = this.lastFocus.x;
+      fy = this.lastFocus.y;
     }
     fy = Math.max(-18, Math.min(18, fy));
-    const ahead = this.mode === 'pre' ? 3.5 : 5;
-    const post = this.mode === 'post' ? 2.5 : 0;
-    const pos = W(fx - back + post, fy * 0.45, height + fh * 0.22 - post * 0.4);
-    const look = W(fx + ahead, fy * 0.75, 0.6 + fh * 0.3);
+    const pos = W(fx - back, fy * 0.45, height);
+    const look = W(fx + ahead, fy * 0.75, lookH);
     if (snap) {
       this.camPos.copy(pos);
       this.camLook.copy(look);
     } else {
-      this.camPos.lerp(pos, damp(this.mode === 'play' ? 3.2 : 2, dt));
-      this.camLook.lerp(look, damp(this.mode === 'play' ? 4.5 : 2.5, dt));
+      this.camPos.lerp(pos, damp(rate, dt));
+      this.camLook.lerp(look, damp(rate * 1.4, dt));
     }
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
@@ -637,21 +934,5 @@ export class FieldScene {
     const focus = this.camLook;
     this.key.position.set(focus.x - 22, 48, focus.z + 18);
     this.key.target.position.copy(focus);
-  }
-
-  dispose() {
-    this.disposed = true;
-    cancelAnimationFrame(this.raf);
-    this.actors.forEach((a) => {
-      a.model.dispose();
-      if (a.tag) {
-        (a.tag.material as THREE.SpriteMaterial).map?.dispose();
-        a.tag.material.dispose();
-      }
-    });
-    this.stadium.dispose();
-    this.scene.environment?.dispose();
-    this.renderer.dispose();
-    this.renderer.domElement.remove();
   }
 }
