@@ -19,7 +19,6 @@ Conventions
   each bone's local frame, so a pose means the same thing in both rigs.
 """
 
-import json
 import math
 import sys
 
@@ -611,9 +610,8 @@ for pb in rig.pose.bones:
     pb.rotation_mode = "QUATERNION"
 
 
-def apply(p, fall=0.0, crouch=0.0, lift=0.0, height=None):
-    """Sets the rig to pose p. fall tips the whole body forward about the feet.
-    height overrides the pelvis height (gait cycles plant the stance foot themselves)."""
+def apply(p, fall=0.0, crouch=0.0, lift=0.0):
+    """Sets the rig to pose p. fall tips the whole body forward about the feet."""
     prev = {}
     for name in JOINTS:
         R3 = three_euler(p.get(name, v3()))
@@ -625,7 +623,7 @@ def apply(p, fall=0.0, crouch=0.0, lift=0.0, height=None):
         q = L.to_quaternion()
         rig.pose.bones[name].rotation_quaternion = q
         prev[name] = q
-    h = (support_height(p) if height is None else height) - crouch + lift
+    h = support_height(p) - crouch + lift
     pos3 = Matrix.Rotation(fall, 3, "X") @ Vector((0, h, 0))
     pos_b = M @ pos3
     delta = pos_b - Vector((0, 0, PELVIS_Z))
@@ -675,167 +673,6 @@ def clip(name, frames, sample, step=1):
 TAU = 2 * math.pi
 
 
-def ease(x):
-    x = min(1.0, max(0.0, x))
-    return x * x * (3 - 2 * x)
-
-
-# ---------------------------------------------------------------------------
-# Gait cycles, keyed from running biomechanics rather than sine waves.
-# u = 0 is left foot contact; the right leg runs half a cycle behind. Angles in
-# degrees: hip flexion (+ = thigh forward), knee flexion (+ = bent), extra ankle
-# plantarflexion (+ = toes down) on top of a flat foot. The stance foot stays
-# planted: the pelvis height comes from the stance leg's reach, and in the flight
-# phase it arcs between toe-off and the next contact.
-
-
-def periodic(keys, u):
-    """Periodic Catmull-Rom through (u, value) keys on [0, 1)."""
-    u %= 1.0
-    n = len(keys)
-    pts = sorted(keys)
-    for i in range(n):
-        u0, v0 = pts[i]
-        u1, v1 = pts[(i + 1) % n]
-        if u1 <= u0:
-            u1 += 1.0
-        uu = u if u >= u0 else u + 1.0
-        if u0 <= uu <= u1:
-            _, vm = pts[(i - 1) % n]
-            _, v2 = pts[(i + 2) % n]
-            t = (uu - u0) / (u1 - u0)
-            t2, t3 = t * t, t * t * t
-            return 0.5 * ((2 * v0) + (-vm + v1) * t + (2 * vm - 5 * v0 + 4 * v1 - v2) * t2 + (-vm + 3 * v0 - 3 * v1 + v2) * t3)
-    return pts[0][1]
-
-
-D = math.radians
-
-GAITS = {
-    # Sprint: 30% ground contact, long flight, hard arm drive
-    "run": dict(
-        duty=0.30,
-        hip=[(0.0, 42), (0.1, 30), (0.3, -24), (0.42, -12), (0.6, 40), (0.76, 66), (0.9, 50)],
-        knee=[(0.0, 20), (0.1, 38), (0.3, 18), (0.45, 92), (0.58, 122), (0.75, 92), (0.9, 36)],
-        ankle=[(0.0, 0), (0.12, -8), (0.28, 26), (0.4, 32), (0.6, -6), (0.85, -6)],
-        lean=0.24, twist=0.09, arm=0.78, elbow=1.6, elbow_swing=0.28, lift=0.03,
-    ),
-    # Jog: 40% contact, short flight, relaxed arms
-    "jog": dict(
-        duty=0.40,
-        hip=[(0.0, 26), (0.15, 14), (0.4, -13), (0.5, -8), (0.7, 22), (0.86, 32)],
-        knee=[(0.0, 14), (0.12, 30), (0.4, 18), (0.56, 68), (0.7, 84), (0.86, 38)],
-        ankle=[(0.0, 0), (0.15, -6), (0.38, 16), (0.5, 20), (0.7, -4), (0.9, -2)],
-        lean=0.1, twist=0.06, arm=0.42, elbow=1.5, elbow_swing=0.15, lift=0.012,
-    ),
-}
-
-
-def leg_angles(g, u):
-    return D(periodic(g["hip"], u)), D(periodic(g["knee"], u)), D(periodic(g["ankle"], u))
-
-
-def leg_reach(hip, knee):
-    # Vertical reach from the hip joint to the sole (three.js convention: hip.x < 0 is forward)
-    return THIGH * math.cos(hip) + SHIN * math.cos(hip - knee) + ANKLE_H
-
-
-def foot_ahead(hip, knee):
-    return THIGH * math.sin(hip) + SHIN * math.sin(hip - knee)
-
-
-def gait_height(g, u):
-    """Pelvis height that keeps the stance foot on the turf, arcing through flight."""
-    duty = g["duty"]
-
-    def stance_h(side_u):
-        hip, knee, _ = leg_angles(g, side_u)
-        return leg_reach(hip, knee) + 0.04
-
-    for start in (0.0, 0.5):
-        su = (u - start) % 1.0
-        if su <= duty:
-            return stance_h(su)
-    # Flight: from the last toe-off to the next contact
-    start = 0.0 if (u % 1.0) < 0.5 else 0.5
-    off_u = (start + duty) % 1.0
-    k = ((u - off_u) % 1.0) / (0.5 - duty)
-    h0 = stance_h(duty)
-    h1 = stance_h(0.0)
-    return h0 + (h1 - h0) * k + g["lift"] * math.sin(math.pi * k)
-
-
-def gait_stride(g):
-    """Ground covered per full cycle (two steps), in meters."""
-    h0, k0, _ = leg_angles(g, 0.0)
-    h1, k1, _ = leg_angles(g, g["duty"])
-    return (foot_ahead(h0, k0) - foot_ahead(h1, k1)) / g["duty"]
-
-
-def gait_pose(name, u, carry=False):
-    g = GAITS[name]
-    p = {}
-    for side, off in (("L", 0.0), ("R", 0.5)):
-        hip, knee, ankle = leg_angles(g, u - off)
-        s = 1 if side == "L" else -1
-        p[f"hip{side}"] = v3(-hip, 0, s * 0.03)
-        p[f"kn{side}"] = v3(knee)
-        # Flat foot relative to the ground, then the extra plantarflexion
-        p[f"an{side}"] = v3(-(-hip + knee) + D(0) + ankle)
-    c = lambda phase: math.cos(TAU * (u - phase))
-    # Left thigh is furthest forward near u = 0.76; the pelvis turns with it, the chest against it
-    p["pelvis"] = v3(0, -g["twist"] * c(0.76), 0.035 * c(0.15))
-    p["spine"] = v3(g["lean"] + 0.03 * c(0.15), g["twist"] * 1.4 * c(0.76))
-    p["chest"] = v3(0, 0.3 * g["twist"] * c(0.76))
-    p["neck"] = v3(-g["lean"] * 0.75, -g["twist"] * 1.6 * c(0.76))
-    p["head"] = v3(-0.05)
-    # Arms opposite the legs: the left arm drives forward with the right thigh (u ~ 0.26)
-    for side, ph, s in (("L", 0.26, 1), ("R", 0.76, -1)):
-        p[f"sh{side}"] = v3(-g["arm"] * c(ph) - 0.12, 0, s * 0.1)
-        p[f"el{side}"] = v3(-g["elbow"] - g["elbow_swing"] * c(ph))
-        p[f"wr{side}"] = v3(0.15)
-    if carry:
-        p.update({"shR": v3(-0.25, 0, -0.1), "elR": v3(-1.95, 0.35, 0), "wrR": v3(0.25, 0, 0)})
-        p["shL"] = v3(-g["arm"] * 1.1 * c(0.26) - 0.12, 0, 0.12)
-    return p
-
-
-STRIDES = {n: round(gait_stride(g), 4) for n, g in GAITS.items()}
-print("STRIDES", STRIDES)
-
-
-def gait_clip(name, frames, carry=False, label=None):
-    g = GAITS[name]
-    return clip(label or name, frames, lambda u: (gait_pose(name, u, carry), 0.0, 0.0, 0.0, gait_height(g, u)), step=1)
-
-
-# The catch: arms come up from the run carriage to meet the ball in front of the face
-# (ball arrives at 0.4 s), then pull it into the right arm. Only the upper body of this
-# clip is used; the legs keep running underneath.
-CATCH_ARRIVE = 0.4
-CATCH_LEN = 0.8
-
-
-def catch_pose(u):
-    t = u * CATCH_LEN
-    base = gait_pose("run", 0.0)
-    reach = {
-        "spine": v3(0.12), "chest": v3(-0.08), "neck": v3(-0.32), "head": v3(-0.18),
-        "shL": v3(-1.62, 0, -0.18), "elL": v3(-0.6, 0.3, 0), "wrL": v3(-0.25, 0, 0.2),
-        "shR": v3(-1.62, 0, 0.18), "elR": v3(-0.6, -0.3, 0), "wrR": v3(-0.25, 0, -0.2),
-    }
-    secure = {
-        "spine": v3(0.28), "chest": v3(0.05), "neck": v3(-0.25), "head": v3(0.05),
-        "shL": v3(-0.75, 0, 0.0), "elL": v3(-1.95, 0.4, 0), "wrL": v3(0.1, 0, 0.2),
-        "shR": v3(-0.3, 0, -0.1), "elR": v3(-1.95, 0.35, 0), "wrR": v3(0.25, 0, 0),
-    }
-    if t <= CATCH_ARRIVE:
-        k = ease(t / (CATCH_ARRIVE * 0.85))
-        return overlay(base, reach, k)
-    k = ease((t - CATCH_ARRIVE) / 0.25)
-    return overlay(overlay(base, reach), secure, k)
-
-
 def breathe(base, u, amp=0.025):
     p = dict(base)
     sp = p.get("spine", v3())
@@ -850,17 +687,21 @@ clip("stance_center", 60, lambda u: (breathe(STANCE_CENTER, u, 0.015),), step=6)
 clip("stance_2pt", 60, lambda u: (breathe(stance2(0.45), u),), step=6)
 clip("stance_rb", 60, lambda u: (breathe(STANCE_RB, u),), step=6)
 clip("qb_shotgun", 60, lambda u: (breathe(STANCE_GUN, u),), step=6)
-# Gait cycles: one full stride (two steps) per clip, keyed every frame. The code plays
-# them at ground speed / stride length (strides are exported in the rig's extras).
-gait_clip("jog", 30)
-gait_clip("run", 30)
-gait_clip("run", 30, carry=True, label="run_carry")
+# Gait cycles: one stride per clip; the code scales playback speed with ground speed
+clip("jog", 24, lambda u: (run_pose(u * TAU, 0.35),), step=1)
+clip("run", 20, lambda u: (run_pose(u * TAU, 1.0),), step=1)
+clip("run_carry", 20, lambda u: (overlay(run_pose(u * TAU, 1.0), CARRY_TUCK),), step=1)
 clip("backpedal", 16, lambda u: (backpedal_pose(u * TAU, 1.0, 0.5),), step=1)
 clip("pass_set", 16, lambda u: (backpedal_pose(u * TAU, 0.8, 0.8),), step=1)
 clip("block", 24, lambda u: (block_pose(u * TAU, 1.0),), step=2)
 clip("throw", 21, lambda u: (overlay(STANCE_GUN if u < 0.05 else blend(STANCE_GUN, STAND, 0.5), throw_pose(min(1.0, u * 1.25))),), step=1)
 clip("qb_hold", 40, lambda u: (breathe(overlay(blend(STANCE_GUN, STAND, 0.4), QB_HOLD), u),), step=8)
-clip("catch", int(CATCH_LEN * FPS), lambda u: (catch_pose(u), 0.0, 0.0, 0.0, gait_height(GAITS["run"], 0.0)), step=1)
+clip("catch", 14, lambda u: (overlay(run_pose(u * math.pi, 0.7), CATCH_REACH, min(1.0, u * 2.2)),), step=1)
+
+
+def ease(x):
+    x = min(1.0, max(0.0, x))
+    return x * x * (3 - 2 * x)
 
 
 clip("dive", 18, lambda u: (blend(overlay(run_pose(0.5, 0.8), CATCH_REACH), DIVE, ease(u * 1.4)), ease(u) * 0.85 * 1.42, 0.0, math.sin(min(1.0, u) * math.pi) * 0.18), step=1)
@@ -870,9 +711,6 @@ clip("celebrate", 20, lambda u: (overlay(STAND, CELEBRATE), 0.0, -max(0.0, math.
 
 # Rest pose for the bind and the export
 rig.animation_data.action = None
-# Stride lengths and catch timing for the code (exported as glTF extras on the rig node)
-rig["strides"] = json.dumps(STRIDES)
-rig["catchArrive"] = CATCH_ARRIVE
 for pb in rig.pose.bones:
     pb.rotation_quaternion = Quaternion()
     pb.location = Vector()
@@ -899,7 +737,6 @@ bpy.ops.export_scene.gltf(
     export_force_sampling=True,
     export_optimize_animation_size=True,
     export_morph=False,
-    export_extras=True,
 )
 tris = sum(len(p.vertices) - 2 for p in me.polygons)
 print(f"EXPORTED {OUT}: {len(me.vertices)} verts, {tris} tris, {len([a for a in bpy.data.actions])} clips")

@@ -42,14 +42,6 @@ export const SIDELINE = 26.67;
 const END_LINE = 110;
 const DT = 1 / 60;
 const MAX_PLAY = 25;
-/** A receiver within this many yards of the ball when it arrives can catch it in stride... */
-const CATCH_REACH = 1.25;
-/** ...and out to here only with a dive. */
-const DIVE_REACH = 2.1;
-/** Yards short of where the receiver was headed for a ball to count as underthrown. */
-const UNDERTHROWN = 3;
-/** A receiver running his route under a ball thrown to where he's going adjusts to it in the last this-many seconds. */
-const ROUTE_ADJUST = 0.6;
 /** Seconds after the release before the QB's arm comes through (the clip's release frame). */
 export const WINDUP = 0.26;
 
@@ -129,28 +121,7 @@ const SKILLS: Skill[] = ['wr1', 'wr2', 'te', 'rb'];
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const len = (x: number, y: number) => Math.hypot(x, y);
-/**
- * Top speed in yards per second from a 0-99 speed rating, by position. Skill players and
- * defensive backs: a 78 possession receiver runs 7.6, an 87 about 8.5, a 96+ burner 9.4.
- * Tight ends 7.3 to 8.4. Quarterbacks: a pocket passer (56) 6.3, a runner like Josh Allen
- * (76-87) 7.8 to 8.6, nobody past 9. Linemen keep the old linear scale (OL 6.6, DE 8.3).
- */
-export function topSpeed(pos: Position, spd: number): number {
-  switch (pos) {
-    case 'QB':
-      return clamp(6.3 + (spd - 56) * 0.075, 5.9, 9);
-    case 'TE':
-      return clamp(7.3 + (spd - 73) * 0.085, 6.9, 8.7);
-    case 'OL':
-    case 'DL':
-      return 3 + spd * 0.072;
-    default:
-      return clamp(7.6 + (spd - 78) * 0.1, 7, 9.7);
-  }
-}
-
-/** Acceleration, yards per second squared: about 6.7 for a statue in the pocket, 9.5 for an average back, 11.6 for a burner. */
-export const accelOf = (spd: number) => clamp(6 + (spd - 50) * 0.12, 5.5, 12);
+const topSpeed = (spd: number) => 3.0 + spd * 0.072;
 
 export interface LivePlayOptions {
   draft: DraftState;
@@ -191,12 +162,6 @@ export class LivePlay {
   private airYards: number | undefined;
   /** Who each free blocker goes after this tick (nearest pairs first, so two don't pick the same man). */
   private blockPlan: Map<ActorId, Actor> | null = null;
-  /** This tick's top speed for actors running faster or slower than their rating allows (a cover man closing on his receiver). */
-  private readonly speedCap = new Map<ActorId, number>();
-  /** The receiver going after the ball in the air may have to leave his feet for it. */
-  private diveFor: ActorId | null = null;
-  /** The ball came down well short of where the receiver was going: he has to come back for it, and the defense can undercut it. */
-  private underthrown = false;
 
   constructor(opts: LivePlayOptions) {
     const { draft, play, state, seed } = opts;
@@ -229,8 +194,8 @@ export class LivePlay {
         action: 'stance',
         actionAt: 0,
         carry: false,
-        top: topSpeed(POS[id], a.speed),
-        accel: accelOf(a.speed),
+        top: topSpeed(a.speed),
+        accel: 8 + a.speed * 0.045,
         r: a.r,
         route: null,
         routeIdx: 0,
@@ -349,15 +314,6 @@ export class LivePlay {
     this.actors.forEach((a) => this.setAction(a, 'stance'));
     // Pass protection: each lineman takes his man; blitzers start unblocked
     if (this.play.type === 'PASS') {
-      // A cover man whose man stays in to block either rushes after him (a "hug" blitz the back
-      // has to pick up) or sinks into the short middle; he doesn't just stand in the backfield
-      const call = this.call;
-      for (const [d, m] of Object.entries(call.marks) as [DefId, ActorId][]) {
-        if (this.actors.get(m)!.route) continue;
-        delete call.marks[d];
-        if (this.rng() < 0.5) call.rushers.push(d);
-        else call.zones[d] = [5, clamp(this.actors.get(d)!.y * 0.4, -4, 4)];
-      }
       for (const d of this.call.rushers) {
         const b = DL_BLOCKER[d];
         if (b) this.actors.get(d)!.shedAt = this.shedTime(this.actors.get(b)!, this.actors.get(d)!, true);
@@ -402,19 +358,11 @@ export class LivePlay {
     return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * this.rng());
   }
 
-  /**
-   * When a rusher beats his blocker. Pass rush: an average rusher (70) against an average
-   * tackle (76) wins in about 3.2 s, a great one (90) in about 2.35 s, a weak one (55) in
-   * about 4.4 s; each rep varies by about a quarter of that.
-   */
+  /** Seconds after the snap a rusher beats his blocker. */
   private shedTime(blocker: Actor, rusher: Actor, pass: boolean): number {
     if (pass) {
-      const mean = 2.6 * (blocker.r.block / rusher.r.rush) ** 1.4;
-      // Already past one man and picked up by the next: a quick fight
-      if (rusher.freeOf !== null) return this.time + Math.max(0.25, mean * 0.3 * (1 + 0.35 * this.gauss()));
-      // A back or tight end picking up a blitzer stalls him rather than stonewalls him
-      if (blocker.pos === 'RB' || blocker.pos === 'TE') return this.time + Math.max(0.6, mean * 0.85 * (1 + 0.3 * this.gauss()));
-      return this.time + 0.3 + Math.max(0.9, mean * (1 + 0.25 * this.gauss()));
+      const mean = 2.8 * (blocker.r.block / rusher.r.rush) ** 1.3;
+      return this.time + 0.35 + Math.max(1.1, mean * (1 + 0.3 * this.gauss()));
     }
     const mean = 2.8 * (blocker.r.block / rusher.r.tackle) ** 1.3;
     return this.time + Math.max(0.5, mean * (1 + 0.35 * this.gauss()));
@@ -437,7 +385,6 @@ export class LivePlay {
 
     const want = new Map<ActorId, Pt>();
     this.blockPlan = null;
-    this.speedCap.clear();
     this.actors.forEach((a) => want.set(a.id, this.phase === 'dead' ? this.afterWhistle(a) : this.think(a, input)));
     this.blocking();
     this.actors.forEach((a) => {
@@ -462,7 +409,7 @@ export class LivePlay {
       return;
     }
     const user = this.controlled() === a && Boolean(input.move && len(input.move.x, input.move.y) > 0.1);
-    let top = (this.speedCap.get(a.id) ?? a.top) * (a.carry ? (a.pos === 'RB' ? 0.97 : 0.92) : 1) * (this.time < a.slowUntil ? 0.6 : 1);
+    let top = a.top * (a.carry ? (a.pos === 'RB' ? 0.97 : 0.92) : 1) * (this.time < a.slowUntil ? 0.6 : 1);
     if (a.action === 'backpedal' || a.action === 'pass_set') top *= 0.78;
     const m = len(w.x, w.y);
     if (m > top) {
@@ -471,9 +418,7 @@ export class LivePlay {
     let dvx = w.x - a.vx;
     let dvy = w.y - a.vy;
     const dv = len(dvx, dvy);
-    // The keys get a little extra burst, but not a QB in the pocket: he can't outrun the rush by twitching
-    const pocket = a.id === 'qb' && this.ball.holder === 'qb' && !this.scrambling;
-    const maxDv = a.accel * (user ? (pocket ? 1.1 : 1.35) : 1) * DT;
+    const maxDv = a.accel * (user ? 1.35 : 1) * DT;
     if (dv > maxDv) {
       dvx *= maxDv / dv;
       dvy *= maxDv / dv;
@@ -494,12 +439,12 @@ export class LivePlay {
     return { x: (dx / d) * s, y: (dy / d) * s };
   }
 
-  /** A receiver attacking the ball: beat the defender to the spot, easing off only when he'd be well early. */
+  /** Get to a spot as the ball does: ease off when early, run flat out when late. */
   private timedSeek(a: Actor, p: Pt): Pt {
     const plan = this.ball.plan;
     const left = plan ? Math.max(0.05, this.ball.releasedAt + plan.T - this.time) : 0.05;
     const d = len(p.x - a.x, p.y - a.y);
-    const speed = clamp(d / left + 3, a.top * 0.5, a.top);
+    const speed = clamp(d / left + 0.6, a.top * 0.3, a.top);
     return this.seek(a, p, speed, 0.25);
   }
 
@@ -579,8 +524,8 @@ export class LivePlay {
 
     if (a.pos === 'OL' || !a.route) return this.blockerWant(a);
 
-    // Route runner: once he picks up the flight (a beat after the release) he goes to the ball
-    if (a.ballSpot && this.ball.mode === 'air' && this.time >= a.reactAt) return this.timedSeek(a, a.ballSpot);
+    // Route runner
+    if (a.ballSpot && this.ball.mode === 'air') return this.timedSeek(a, a.ballSpot);
     if (this.ball.mode !== 'air' && this.ball.mode !== 'snap' && h && h !== this.qb && h.offense) {
       // Someone else has it: block the nearest defender downfield
       return this.blockerWant(a);
@@ -624,19 +569,7 @@ export class LivePlay {
     if (pass) {
       // Pass set: drop to a spot between the rush and the QB, pick up the nearest free rusher
       const qb = this.qb;
-      // Each lineman has his man; a lineman without one (and a back) leaves those to them
-      // and looks for whoever comes free: a blitzer, or a rusher who has beaten his man
-      const mine = (Object.keys(DL_BLOCKER) as DefId[]).find((d) => DL_BLOCKER[d] === a.id);
-      const covered = (d: Actor) => {
-        const b = DL_BLOCKER[d.id as DefId];
-        if (!b || b === a.id || d.freeOf) return false;
-        const o = this.actors.get(b)!;
-        return o.engaged === d.id || (!o.engaged && t >= o.stunUntil);
-      };
-      const threat = this.nearestFree(
-        a,
-        (d) => this.call.rushers.includes(d.id as DefId) && len(d.x - a.x, d.y - a.y) < (a.pos === 'OL' ? 4 : 5) && (d.id === mine || !covered(d)),
-      );
+      const threat = this.nearestFree(a, (d) => this.call.rushers.includes(d.id as DefId) && len(d.x - a.x, d.y - a.y) < (a.pos === 'OL' ? 3 : 5));
       if (threat) {
         const u = this.unit(qb.x - threat.x, qb.y - threat.y);
         if (len(threat.x - a.x, threat.y - a.y) < 1.15 && !(threat.freeOf?.id === a.id && t < threat.freeOf.until)) this.engage(a, threat, true);
@@ -759,15 +692,10 @@ export class LivePlay {
     if (h === a) return { x: -a.top, y: a.y > 0 ? -1 : 1 };
 
     // Ball in the air: break on it once he reads the throw
-    if (this.ball.mode === 'air' && t >= this.ballRead + this.reaction(a) && !this.call.rushers.includes(id)) {
+    if (this.ball.mode === 'air' && t >= this.ballRead + this.reaction(a)) {
+      if (a.ballSpot) return this.timedSeek(a, a.ballSpot);
       const mark = this.call.marks[id];
-      const man = mark && this.target === mark ? this.actors.get(mark)! : null;
-      // A cover man trailing his receiver runs with him all the way to the ball
-      if (man) this.speedCap.set(a.id, Math.max(a.top, man.top * clamp(0.99 + (a.r.cover - man.r.route) / 500, 0.94, 1.04)));
-      if (a.ballSpot) return this.ballChase(a, a.ballSpot, man);
-      if (man) return this.pursue(a, man);
-      // Everyone else rallies to where it's coming down, to tackle whoever catches it
-      if (this.ball.plan) return this.seek(a, this.ball.plan.to, a.top, 2);
+      if (mark && this.target === mark) return this.pursue(a, this.actors.get(mark)!);
     }
 
     // Someone besides the pocket QB has it: everybody pursues
@@ -777,8 +705,7 @@ export class LivePlay {
 
     // Rushers go after the QB
     if (this.call.rushers.includes(id)) {
-      // Linemen fire off the ball; a blitzer times his run so he doesn't tip it
-      if (t < (a.pos === 'DL' ? 0.12 : 0.3)) return { x: 0, y: 0 };
+      if (t < 0.12) return { x: 0, y: 0 };
       if (this.play.type === 'RUN') return this.pursue(a, this.handedOff ? this.actors.get('rb')! : qb);
       // Rush around blockers rather than through them
       const w = this.pursue(a, qb);
@@ -803,46 +730,22 @@ export class LivePlay {
     return this.seek(a, { x: a.x - 0.5, y: a.y }, 2);
   }
 
-  /**
-   * Seconds this defender takes to break on the ball once it's thrown: about 0.2 s for an
-   * elite cover man, 0.33 s for an average one, a touch more for linebackers.
-   */
+  /** Seconds this defender takes to react to the ball being thrown. */
   private reaction(a: Actor): number {
-    return clamp(0.15 + (99 - a.r.cover) / 140, 0.15, 0.45) + (a.id.charCodeAt(1) % 3) * 0.02;
-  }
-
-  /** A defender playing the ball: get there as early as he can and pull up on the spot instead of overrunning it. */
-  private ballChase(a: Actor, p: Pt, man: Actor | null = null): Pt {
-    const d = len(p.x - a.x, p.y - a.y);
-    if (d < 0.05) return { x: 0, y: 0 };
-    // Behind his man he can't afford to pull up: he plays through the receiver's hands
-    const trailing = man !== null && len(p.x - man.x, p.y - man.y) < d;
-    const cap = this.speedCap.get(a.id) ?? a.top;
-    const s = trailing ? cap : Math.min(cap, Math.sqrt(2 * a.accel * 0.7 * d));
-    return { x: ((p.x - a.x) / d) * s, y: ((p.y - a.y) / d) * s };
+    return 0.3 + (100 - a.r.cover) / 220 + (a.id.charCodeAt(1) % 3) * 0.04;
   }
 
   private manCover(a: Actor, m: Actor): Pt {
     // He sees the receiver's moves a beat late: better cover men read them sooner
-    const lag = clamp(0.15 + (m.r.route - a.r.cover) / 250, 0.06, 0.3);
+    const lag = clamp(0.11 + (m.r.route - a.r.cover) / 300, 0.05, 0.3);
     const k = 1 - Math.exp(-DT / lag);
     a.pv.x += (m.vx - a.pv.x) * k;
     a.pv.y += (m.vy - a.pv.y) * k;
-    // Trail in phase: on top of him deep, a step inside, playing to where he's going
-    const deep = m.x > this.los + 10 ? 1 : 0.35;
-    const inside = -Math.sign(m.y) * 0.5;
-    const target = { x: m.x + 0.9 * deep + a.pv.x * 0.25, y: m.y + inside + a.pv.y * 0.25 };
-    // Keep a cushion that grows as he gets going: the corner never steps up into the
-    // backfield to meet him, and opens his hips to run with a vertical release instead of
-    // getting run past from a standing start
-    target.x = Math.max(target.x, m.x + 2.4 + Math.max(0, a.pv.x) * 0.15);
-    // A beaten cover man runs to catch up: he can match the receiver's speed, give or take
-    // what the receiver wins with his routes against the defender's coverage rating
-    const behind = len(target.x - a.x, target.y - a.y);
-    if (behind > 0.8) this.speedCap.set(a.id, Math.max(a.top, m.top * clamp(0.99 + (a.r.cover - m.r.route) / 500, 0.94, 1.04)));
-    const cap = this.speedCap.get(a.id) ?? a.top;
-    const w = this.seek(a, target, cap, 0.35);
-    return { x: w.x + a.pv.x * 0.7, y: w.y + a.pv.y * 0.7 };
+    const deep = m.x > this.los + 12 ? 1 : 0.4;
+    const inside = -Math.sign(m.y) * 0.7;
+    const target = { x: m.x + 0.6 * deep + a.pv.x * 0.2, y: m.y + inside + a.pv.y * 0.2 };
+    const w = this.seek(a, target, a.top, 0.35);
+    return { x: w.x + a.pv.x * 0.55, y: w.y + a.pv.y * 0.55 };
   }
 
   private zoneCover(a: Actor, z: [number, number]): Pt {
@@ -863,10 +766,8 @@ export class LivePlay {
     }
     if (!threat) return this.seek(a, land, a.top * 0.85, 1.5);
     if (deepZone) {
-      // Stay on top: deeper than the receiver, shaded to him, with a cushion that grows with
-      // how fast he's coming so a vertical can't run past a flat-footed defender
-      const cushion = 2 + Math.max(0, threat.vx) * 0.55 + (threat.top - a.top) * 0.8;
-      return this.seek(a, { x: Math.max(land.x - 3, threat.x + cushion), y: land.y * 0.4 + threat.y * 0.6 }, a.top, 0.6);
+      // Stay on top: deeper than the receiver, shaded to him
+      return this.seek(a, { x: Math.max(land.x - 3, threat.x + 2.5), y: land.y * 0.4 + threat.y * 0.6 }, a.top, 0.6);
     }
     return this.seek(a, { x: land.x * 0.35 + threat.x * 0.65, y: land.y * 0.3 + threat.y * 0.7 }, a.top, 0.5);
   }
@@ -911,7 +812,7 @@ export class LivePlay {
       // The pair moves together: the defender pushes toward his goal, the blocker gives or takes ground
       const goal = pass ? this.qb : h && h.offense ? h : { x: d.x - 3, y: d.y };
       const u = this.unit(goal.x - d.x, goal.y - d.y);
-      const drive = pass ? 0.5 + clamp((d.r.rush - b.r.block) / 40, -0.3, 0.6) : clamp((d.r.tackle - b.r.block) / 45, -0.7, 0.6);
+      const drive = pass ? 0.3 + clamp((d.r.rush - b.r.block) / 50, -0.2, 0.55) : clamp((d.r.tackle - b.r.block) / 45, -0.7, 0.6);
       const wobble = Math.sin(t * 5 + b.id.length) * 0.25;
       d.vx = u.x * drive - u.y * wobble;
       d.vy = u.y * drive + u.x * wobble;
@@ -932,26 +833,14 @@ export class LivePlay {
   private release() {
     const qb = this.qb;
     const aim = this.throwAim!;
-    // A rusher in his face makes the throw spray: full effect when one is on him, none
-    // once the nearest is five yards away. A rusher still tied up with a blocker counts half.
-    let pressure = 0;
+    // In the face of a rusher or getting hit: the throw sprays
+    let pressured = false;
     this.actors.forEach((d) => {
-      if (d.offense || d.down) return;
-      const dist = len(d.x - qb.x, d.y - qb.y);
-      const p = clamp((5 - dist) / 3.8, 0, 1) * (d.engaged ? 0.45 : 1);
-      pressure = Math.max(pressure, p);
+      if (!d.offense && !d.engaged && !d.down && len(d.x - qb.x, d.y - qb.y) < 2) pressured = true;
     });
     const from = { x: qb.x, y: qb.y };
     const dist = len(aim.x - from.x, aim.y - from.y);
-    const sigma = scatter(dist, {
-      accuracy: this.qbA.accuracy,
-      deepAccuracy: this.qbA.deepAccuracy,
-      moving: len(qb.vx, qb.vy),
-      pressured: pressure > 0.5,
-      pressure,
-      hit: this.hitOnThrow,
-      arm: this.qbA.arm,
-    });
+    const sigma = scatter(dist, { accuracy: this.qbA.accuracy, deepAccuracy: this.qbA.deepAccuracy, moving: len(qb.vx, qb.vy), pressured, hit: this.hitOnThrow });
     const err = { x: this.gauss() * sigma * 1.15, y: this.gauss() * sigma };
     let to = { x: aim.x + err.x, y: aim.y + err.y };
     if (this.hitOnThrow) to = { x: from.x + (to.x - from.x) * 0.7, y: from.y + (to.y - from.y) * 0.7 };
@@ -966,103 +855,32 @@ export class LivePlay {
     this.assignBallPlays(plan);
   }
 
-  /**
-   * How close `a` can get to `to` within `t` seconds if he keeps going the way he's going
-   * for `react` seconds, then turns for it: he has to kill his sideways momentum, and he
-   * speeds up no faster than his acceleration allows, to no more than `top`.
-   */
-  private reach(a: Actor, to: Pt, t: number, react: number, top = a.top): number {
-    const r = Math.min(react, t);
-    const px = a.x + a.vx * r;
-    const py = a.y + a.vy * r;
-    const d = len(to.x - px, to.y - py);
-    let left = t - r;
-    if (left <= 0 || d < 1e-3) return d;
-    const ux = (to.x - px) / d;
-    const uy = (to.y - py) / d;
-    const along = a.vx * ux + a.vy * uy;
-    const across = Math.abs(a.vx * uy - a.vy * ux);
-    left -= (across / a.accel) * 0.6;
-    if (left <= 0) return d;
-    const tAcc = Math.max(0, (top - along) / a.accel);
-    const run = left <= tAcc ? along * left + 0.5 * a.accel * left * left : along * tAcc + 0.5 * a.accel * tAcc * tAcc + top * (left - tAcc);
-    return Math.max(0, d - run);
-  }
-
-  /** Where a receiver will be (and how fast he'll be going) after running his route for `t` more seconds. */
-  private ghostRoute(r: Actor, t: number): Actor {
-    const g: Actor = { ...r };
-    for (let s = 0; s < t; s += DT) {
-      let w = this.runRoute(g);
-      const m = len(w.x, w.y);
-      if (m > g.top) w = { x: (w.x / m) * g.top, y: (w.y / m) * g.top };
-      let dvx = w.x - g.vx;
-      let dvy = w.y - g.vy;
-      const dv = len(dvx, dvy);
-      const maxDv = g.accel * DT;
-      if (dv > maxDv) {
-        dvx *= maxDv / dv;
-        dvy *= maxDv / dv;
-      }
-      g.vx += dvx;
-      g.vy += dvy;
-      g.x += g.vx * DT;
-      g.y += g.vy * DT;
-    }
-    return g;
-  }
-
-  /** Seconds a receiver takes to pick up the flight and adjust: 0.15 s for a crisp route runner, 0.25 s for a sloppy one. */
-  private receiverReaction(r: Actor): number {
-    return clamp(0.15 + (90 - r.r.route) / 300, 0.15, 0.25);
-  }
-
-  /**
-   * Decides who makes a play on the ball. A receiver only adjusts to it if he can actually
-   * get there (with his real speed and acceleration, after reading it); a ball he can only
-   * get a fingertip on makes him dive. Defenders who can reach the spot break on it.
-   */
+  /** Decides who makes a play on the ball: the receiver who can get there, and defenders close enough. */
   private assignBallPlays(plan: ThrowPlan) {
     const L = plan.to;
-    const T = plan.T;
+    const arrive = plan.T;
     let best: Actor | null = null;
     let bestMiss = Infinity;
-    let bestTurn = 0;
     for (const r of this.receivers()) {
-      // Either he breaks off his route for the ball once he reads it (a quick throw he sees
-      // all the way out of the QB's hand), or, on a ball thrown to where his route takes
-      // him, he keeps running it and adjusts in the last moments
-      const react = Math.min(this.receiverReaction(r), 0.1 + T * 0.15);
-      const cut = this.reach(r, L, T, react);
-      const late = Math.max(react, T - ROUTE_ADJUST);
-      const onRoute = this.reach(this.ghostRoute(r, late), L, T - late, 0);
-      const miss = Math.min(cut, onRoute);
+      // Where he'd get to by the time the ball arrives, running straight at the spot
+      const d = len(L.x - r.x, L.y - r.y);
+      const miss = Math.max(0, d - r.top * 0.92 * arrive);
       if (miss < bestMiss) {
         bestMiss = miss;
         best = r;
-        bestTurn = onRoute <= cut ? late : react;
       }
     }
-    this.diveFor = null;
-    this.underthrown = false;
-    if (best) {
-      const g = this.ghostRoute(best, T);
-      const v = len(g.vx, g.vy);
-      if (v > 2) this.underthrown = ((L.x - g.x) * g.vx + (L.y - g.y) * g.vy) / v < -UNDERTHROWN;
-    }
-    if (best && bestMiss < DIVE_REACH) {
+    if (best && bestMiss < 4) {
       best.ballSpot = { ...L };
-      best.reactAt = this.time + bestTurn;
       this.target = best.id;
-      if (bestMiss > CATCH_REACH) this.diveFor = best.id;
     }
     this.actors.forEach((d) => {
       if (d.offense || d.engaged || this.call.rushers.includes(d.id as DefId)) return;
-      const miss = this.reach(d, L, T, this.reaction(d), this.speedCap.get(d.id) ?? d.top);
-      // A ball hanging in the air draws defenders from farther away
-      if (miss > 3 + Math.max(0, T - 2) * 1.5) return;
+      const dist = len(L.x - d.x, L.y - d.y);
+      const can = d.top * Math.max(0, arrive - this.reaction(d)) * 0.95;
+      if (dist - can >= 2.2) return;
       // He reads the flight a little wrong: more so on long balls and for weaker cover men
-      const err = (0.12 + (100 - d.r.cover) / 160) * Math.min(1.4, 0.4 + T * 0.35);
+      const err = (0.25 + (100 - d.r.cover) / 90) * Math.min(1.6, 0.4 + arrive * 0.5);
       d.ballSpot = { x: L.x + this.gauss() * err, y: L.y + this.gauss() * err };
     });
   }
@@ -1109,14 +927,12 @@ export class LivePlay {
 
   private resolveCatch() {
     const L = { x: this.ball.x, y: this.ball.y };
-    const plan = this.ball.plan!;
     const inBounds = Math.abs(L.y) <= SIDELINE - 0.3 && L.x <= END_LINE - 0.3;
-    const cover = (a: Actor) => !a.offense && !a.down && !a.engaged && !this.call.rushers.includes(a.id as DefId);
     const near = (offense: boolean, reach: number) => {
       let best: Actor | null = null;
       let bd = Infinity;
       this.actors.forEach((a) => {
-        if (offense ? !a.offense || a.down || a.engaged || a.id === 'qb' : !cover(a)) return;
+        if (a.offense !== offense || a.down || a.engaged || a.id === 'qb' || (!offense && this.call.rushers.includes(a.id as DefId))) return;
         const d = len(a.x - L.x, a.y - L.y);
         if (d < reach && d < bd) {
           bd = d;
@@ -1125,62 +941,30 @@ export class LivePlay {
       });
       return { a: best as Actor | null, d: bd };
     };
-    const rec = near(true, DIVE_REACH);
-    const dfn = near(false, 1.5);
-    if (!inBounds) return this.incomplete('incomplete');
-    const skills = Math.sqrt(this.def.ballSkills);
+    const rec = near(true, 1.9);
+    const dfn = near(false, 1.6);
 
-    // A defender who beats the receiver to it (or has it to himself) picks it or knocks it down
-    if (dfn.a && (!rec.a || dfn.d < rec.d - 0.3)) {
-      const d = dfn.a;
-      let pInt = (1.5 - dfn.d) * 0.32 * (d.r.catching / 62) * skills;
-      // Alone with it he picks it more often; with the receiver fighting for it, less
-      if (!rec.a) pInt *= 1.25;
-      else if (rec.d < CATCH_REACH) pInt *= 0.55;
-      // A ball that hangs (a heave, or one past the QB's range) is easier to run under and pick
-      pInt = clamp(pInt * (1 + clamp(plan.T - 2.2, 0, 1.5) * 0.15) * (plan.short || this.underthrown ? 1.5 : 1), 0, 0.55);
-      if (this.rng() < pInt) return this.intercept(d);
-      if (!rec.a || this.rng() < 0.6) return this.incomplete('breakup', d.id);
+    // A defender in front of the receiver gets the first shot at it
+    if (dfn.a && (!rec.a || dfn.d < rec.d - 0.4) && inBounds) {
+      const pInt = dfn.d < 1.1 ? clamp(0.2 * Math.sqrt(this.def.ballSkills) * (1.25 - dfn.d), 0.03, 0.3) : 0;
+      if (this.rng() < pInt) return this.intercept(dfn.a);
+      if (!rec.a) return this.incomplete('breakup', dfn.a.id);
     }
-    if (rec.a) {
+    if (rec.a && inBounds) {
       const r = rec.a;
-      const dive = rec.d > CATCH_REACH;
-      let p = clamp(0.93 + (r.r.catching - 75) / 300, 0.8, 0.98);
-      // In stride it's his ball; the farther he has to reach, the less often he hangs on
-      p *= dive ? 0.42 - (rec.d - CATCH_REACH) * 0.3 : 1 - Math.max(0, rec.d - 0.6) * 0.45;
-      // Over the shoulder on a long ball is harder
-      p *= 1 - clamp(plan.T - 2, 0, 1.5) * 0.14;
-      // Contested: a cover man at the catch point gets a hand in more often than not
+      let p = 0.5 + r.r.catching / 220;
+      p *= 1 - Math.max(0, rec.d - 0.7) * 0.32;
+      // A defender draped on him: contested catches go about half the time
       let tight = Infinity;
-      let who: Actor | null = null;
       this.actors.forEach((d) => {
-        if (!cover(d)) return;
-        const dd = Math.min(len(d.x - L.x, d.y - L.y), len(d.x - r.x, d.y - r.y) + 0.3);
-        if (dd < tight) {
-          tight = dd;
-          who = d;
-        }
+        if (d.offense || d.down || d.engaged || this.call.rushers.includes(d.id as DefId)) return;
+        tight = Math.min(tight, len(d.x - r.x, d.y - r.y));
       });
-      const coverMan = who as Actor | null;
-      // Coming back for an underthrown ball, he's fighting a defender who can see it all the way
-      if (this.underthrown) p *= 0.85;
-      if (coverMan && tight < 1.6) p *= clamp(0.56 + (0.44 * (tight - 0.3)) / 1.3 - (coverMan.r.cover - 75) / 300, 0.45, 1);
+      p *= 0.45 + 0.55 * clamp((tight - 0.5) / 2.3, 0, 1);
       if (this.hitOnThrow) p *= 0.85;
-      if (this.rng() < p) {
-        this.catchBy(r);
-        // A diving catch ends on the ground
-        if (dive && !this.outcome) this.whistle('tackle', r);
-        return;
-      }
-      if (dive) {
-        r.down = true;
-        r.upAt = this.time + 1.1;
-        this.setAction(r, 'dive');
-      }
-      // A ball batted around in a crowd sometimes ends up with the defense
-      if (coverMan && tight < 1.2 && this.rng() < (this.underthrown || plan.short ? 0.16 : 0.08) * this.def.ballSkills) return this.intercept(coverMan);
-      if (coverMan && tight < 1.6) return this.incomplete('breakup', coverMan.id);
-      return this.incomplete(dive ? 'incomplete' : 'drop', r.id);
+      if (this.rng() < p) return this.catchBy(r);
+      if (dfn.a && this.rng() < 0.06 * this.def.ballSkills) return this.intercept(dfn.a);
+      return this.incomplete(dfn.a ? 'breakup' : 'drop', dfn.a ? dfn.a.id : r.id);
     }
     return this.incomplete('incomplete');
   }
@@ -1394,7 +1178,7 @@ export class LivePlay {
       }
       if (a.action === 'catch' && t - a.actionAt < 0.45) return;
       if (a.ballSpot && this.ball.mode === 'air' && this.ball.plan && t - this.ball.releasedAt > this.ball.plan.T - 0.4) {
-        this.setAction(a, a.id === this.diveFor ? 'dive' : 'catch');
+        this.setAction(a, 'catch');
         return;
       }
       if (this.phase === 'pre' || (this.phase === 'live' && t < 0.1)) return this.setAction(a, 'stance');

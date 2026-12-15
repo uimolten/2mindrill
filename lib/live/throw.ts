@@ -14,24 +14,14 @@ export interface Pt {
   y: number;
 }
 
-/**
- * Horizontal ball speed off a QB's arm rating, yards per second: a weak arm (70) about
- * 20.8, an average one (80) 23.3, a cannon (92) 26.3.
- */
-export const throwSpeed = (arm: number) => 22 + (arm - 75) * 0.25;
+/** Horizontal ball speed off a QB's arm rating, yards per second. */
+export const throwSpeed = (arm: number) => 15 + arm * 0.12;
 
-/** Farthest a QB can throw it in the air, yards: arm 70 about 52, 80 about 61, 92 about 72. */
-export const maxThrow = (arm: number) => Math.max(40, 52 + (arm - 70) * 0.9);
+/** Farthest a QB can throw it in the air, yards (arm 80 is about 63, arm 95 about 76). */
+export const maxThrow = (arm: number) => 46 + (arm - 60) * 0.85;
 
-/**
- * Seconds in the air for a throw of `dist` yards: long balls get more loft, and a throw
- * near the edge of his range has to be lofted even more (it floats, giving the defense
- * time to get under it).
- */
-export const flightTime = (dist: number, arm: number) => {
-  const strain = Math.max(0, dist / maxThrow(arm) - 0.8) * 1.2;
-  return 0.2 + (dist / throwSpeed(arm)) * (1 + dist / 140) * (1 + strain);
-};
+/** Seconds in the air for a throw of `dist` yards: long balls get more loft. */
+export const flightTime = (dist: number, arm: number) => 0.2 + (dist / throwSpeed(arm)) * (1 + dist / 140);
 
 export interface ThrowPlan {
   from: Pt;
@@ -56,8 +46,7 @@ export function planThrow(from: Pt, aim: Pt, arm: number): ThrowPlan {
     dy *= max / dist;
     dist = max;
   }
-  // Past his range it comes up short and flutters
-  const T = flightTime(dist, arm) * (short ? 1.12 : 1);
+  const T = flightTime(dist, arm);
   // z(T) = CATCH_HEIGHT: RELEASE_HEIGHT + vz T - g T^2 / 2
   const vz = (CATCH_HEIGHT - RELEASE_HEIGHT + 0.5 * GRAVITY * T * T) / T;
   return { from: { ...from }, to: { x: from.x + dx, y: from.y + dy }, T, vz, short };
@@ -82,14 +71,10 @@ export interface ThrowConditions {
   deepAccuracy: number;
   /** QB's speed when he lets it go, yards per second. */
   moving: number;
-  /** A rusher is in his face. */
+  /** A rusher is in his face (within 2 yards). */
   pressured: boolean;
-  /** How close the nearest rusher is, 0 (nobody near) to 1 (on top of him); overrides `pressured`. */
-  pressure?: number;
   /** He's hit as he throws. */
   hit: boolean;
-  /** His arm rating: a throw near the limit of his range sprays more. */
-  arm?: number;
 }
 
 /**
@@ -103,8 +88,7 @@ export function scatter(dist: number, c: ThrowConditions): number {
   const acc = c.accuracy * (1 - deepShare) + c.deepAccuracy * deepShare;
   let sigma = 0.3 + dist * ((100 - acc) / 900) + Math.max(0, dist - 25) * 0.025;
   sigma *= 1 + Math.min(1.2, c.moving / 6);
-  sigma *= 1 + 0.8 * (c.pressure ?? (c.pressured ? 1 : 0));
-  if (c.arm !== undefined) sigma *= 1 + Math.max(0, dist / maxThrow(c.arm) - 0.85) * 2.5;
+  if (c.pressured) sigma *= 1.35;
   if (c.hit) sigma *= 3;
   return sigma;
 }

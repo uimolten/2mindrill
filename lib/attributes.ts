@@ -119,64 +119,14 @@ export function speedFromForty(forty: number): number {
   return Math.round(clamp(97 - (forty - 4.28) * 42, 40, 99));
 }
 
-/** A metric's z-score for one player-season against his season's norms (or the league fallback). */
-function zOf(p: Player, metric: string, norms?: Norms): number | null {
+export function attributesOf(p: Player, norms?: Norms): Attributes {
   const g = groupOf(p);
-  const v = METRICS[g][metric](p);
-  if (v === null || !Number.isFinite(v)) return null;
-  const n = norms?.get(normKey(p.year, g, metric)) ?? FALLBACK[g][metric];
-  return clamp((v - n.mean) / n.sd, -3.5, 3.5);
-}
-
-/** How far a QB pushes the ball in one season, as a z-score: depth of target first, then big plays and yards per attempt. */
-const armZ = (p: Player, norms?: Norms) => blend([[zOf(p, 'adot', norms), 0.55], [zOf(p, 'big', norms), 0.25], [zOf(p, 'ypa', norms), 0.2]]);
-
-/** What a QB's whole career in the data says about him, beyond any one season. */
-export interface Career {
-  /** Arm z-score averaged over all his seasons, weighted by attempts. */
-  armZ: number;
-  /** His first season in the data. */
-  firstYear: number;
-}
-export type Careers = Map<string, Career>;
-
-/** The same player across seasons: ids are "<gsis id>-<season>". */
-export const careerKey = (p: Player) => p.id.replace(/-\d{4}$/, '') || p.name;
-
-export function buildCareers(players: Player[], norms?: Norms): Careers {
-  const acc = new Map<string, { sum: number; w: number; first: number }>();
-  for (const p of players) {
-    if (groupOf(p) !== 'QB') continue;
-    const k = careerKey(p);
-    const a = acc.get(k) ?? { sum: 0, w: 0, first: p.year };
-    const zz = armZ(p, norms);
-    const w = Math.max(50, p.season?.attempts ?? 300);
-    if (zz !== null) {
-      a.sum += zz * w;
-      a.w += w;
-    }
-    a.first = Math.min(a.first, p.year);
-    acc.set(k, a);
-  }
-  const out: Careers = new Map();
-  acc.forEach((a, k) => out.set(k, { armZ: a.w ? a.sum / a.w : 0, firstYear: a.first }));
-  return out;
-}
-
-/**
- * Ratings for one player-season.
- *
- * Speed (all positions) is on Madden's scale. Skill players lean on the 40 (75%); a QB's
- * leans on how much he actually ran that season (60%) with the 40 as the rest, since a
- * pocket passer with a fine 40 still doesn't move like a runner.
- *
- * Arm (QB) is mostly a physical trait, so it is 65% his career depth of target / big-play
- * rate / yards per attempt and 35% that season's, then loses 1.5 a season from his 12th
- * season in the data on (at most 8): the age decline of a long career.
- */
-export function attributesOf(p: Player, norms?: Norms, careers?: Careers): Attributes {
-  const g = groupOf(p);
-  const z = (metric: string): number | null => zOf(p, metric, norms);
+  const z = (metric: string): number | null => {
+    const v = METRICS[g][metric](p);
+    if (v === null || !Number.isFinite(v)) return null;
+    const n = norms?.get(normKey(p.year, g, metric)) ?? FALLBACK[g][metric];
+    return clamp((v - n.mean) / n.sd, -3.5, 3.5);
+  };
   const r = (zz: number | null, base = 75, scale = 9) => rating(zz ?? 0, base, scale);
   const forty = p.forty ? speedFromForty(p.forty) : null;
   const withForty = (estimate: number, share = 0.7) => Math.round(forty === null ? estimate : forty * share + estimate * (1 - share));
@@ -188,13 +138,9 @@ export function attributesOf(p: Player, norms?: Norms, careers?: Careers): Attri
     const rushing = r(z('rush'), 66, 9);
     out.accuracy = r(blend([[z('cmp'), 0.55], [z('cpoe'), 0.3], [z('int'), -0.15]]), 77, 8);
     out.deepAccuracy = r(blend([[z('big'), 0.45], [z('ypa'), 0.35], [z('int'), -0.2]]), 75, 9);
-    const career = careers?.get(careerKey(p));
-    const season = armZ(p, norms);
-    const armBlend = career ? 0.65 * career.armZ + 0.35 * (season ?? career.armZ) : season;
-    const decline = career ? clamp((p.year - career.firstYear - 11) * 1.5, 0, 8) : 0;
-    out.arm = Math.round(clamp(r(armBlend, 80, 12) - decline, 40, 99));
+    out.arm = r(blend([[z('adot'), 0.45], [z('ypa'), 0.3], [z('big'), 0.25]]), 80, 7);
     out.mobility = r(blend([[z('rush'), 0.65], [z('sack'), -0.35]]), 68, 10);
-    out.speed = withForty(rushing, 0.4);
+    out.speed = withForty(rushing);
     out.catching = 30;
     out.elusiveness = Math.round((out.mobility + out.speed) / 2);
     out.power = 55;
@@ -219,8 +165,7 @@ export function attributesOf(p: Player, norms?: Norms, careers?: Careers): Attri
 /** Returns new player objects with `attrs` filled in, each rated against his own season. */
 export function withAttributes(players: Player[]): Player[] {
   const norms = buildNorms(players);
-  const careers = buildCareers(players, norms);
-  return players.map((p) => ({ ...p, attrs: attributesOf(p, norms, careers) }));
+  return players.map((p) => ({ ...p, attrs: attributesOf(p, norms) }));
 }
 
 /** The player's ratings, computing them on the spot if the draft data predates them. */
