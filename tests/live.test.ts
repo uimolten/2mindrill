@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { LivePlay, LiveInput, SIDELINE } from '@/lib/live/livePlay';
-import { maxThrow, planThrow, ballAt, scatter } from '@/lib/live/throw';
+import { Actor, LivePlay, LiveInput, SIDELINE, WINDUP } from '@/lib/live/livePlay';
+import { Pt, maxThrow, planThrow, ballAt, scatter } from '@/lib/live/throw';
 import { chooseDefense } from '@/lib/live/defenseCall';
 import { PLAY_IDS, PlayId, playById } from '@/lib/playbook';
 import { HISTORICAL_DEFENSES } from '@/lib/data/historicalData';
@@ -28,15 +28,28 @@ function run(id: PlayId, seed: number, bot: Bot = idle, d: DraftState = draft({ 
   return { p, o: p.outcome!, events };
 }
 
+/** Where a receiver on the last leg of his route will be when a throw released now gets there (leading him along the route at full speed). */
+function leadAlongRoute(p: LivePlay, r: Actor): Pt {
+  const route = r.route!;
+  const end = route[route.length - 1];
+  if (r.settles) return end;
+  const prev = route.length > 1 ? route[route.length - 2] : { x: r.x - 1, y: r.y };
+  const d = Math.hypot(end.x - prev.x, end.y - prev.y) || 1;
+  const u = { x: (end.x - prev.x) / d, y: (end.y - prev.y) / d };
+  let at: Pt = { x: r.x, y: r.y };
+  for (let i = 0; i < 3; i++) {
+    const T = p.previewThrow(at).T + WINDUP;
+    at = { x: r.x + u.x * r.top * T, y: r.y + u.y * r.top * T };
+  }
+  return at;
+}
+
 /** Throw to the play's first read once he's into the last leg of his route. */
 const throwToPrimary: Bot = (p) => {
   if (!p.canThrow() || p.time < 1.1) return {};
   const r = p.actors.get(playById(p.play.id).primary as 'wr1')!;
   if (!r.route || r.routeIdx < r.route.length - 1) return {};
-  const end = r.route[r.route.length - 1];
-  if (r.settles) return { aim: end, throw: true };
-  const T = planThrow({ x: p.qb.x, y: p.qb.y }, r, 80).T + 0.26;
-  return { aim: { x: r.x + r.vx * T, y: r.y + r.vy * T }, throw: true };
+  return { aim: leadAlongRoute(p, r), throw: true };
 };
 
 const withQb = (a: Partial<Attributes>): DraftState => {
@@ -162,5 +175,108 @@ describe('defensive calls', () => {
     const late = chooseDefense(SEATTLE, live({ clockSeconds: 6 }), mulberry32(1));
     expect(late.coverage).toBe('prevent');
     expect(late.rushers.length).toBe(3);
+  });
+});
+
+/**
+ * A headless balance check: scripted QBs against the league-average fixture defense over
+ * many seeds. Bands are wide enough to survive small tuning, tight enough to catch the
+ * game drifting back to "every heave is a completion".
+ */
+describe('balance harness: average offense vs average defense', () => {
+  const AVG = draft();
+  const N = 25;
+
+  const mostOpen = (p: LivePlay, onLastLeg: boolean) =>
+    p
+      .receivers()
+      .filter((r) => !onLastLeg || r.routeIdx >= r.route!.length - 1)
+      .sort((a, b) => p.separation(b.id) - p.separation(a.id))[0];
+  const deepest = (p: LivePlay) => p.receivers().sort((a, b) => b.x - a.x)[0];
+
+  /** A sensible read: once he's set, hit the most open receiver who's into his last leg, leading him along it. */
+  const openReceiver: Bot = (p) => {
+    if (!p.canThrow() || p.time < 1.8) return {};
+    const r = mostOpen(p, true);
+    return r ? { aim: leadAlongRoute(p, r), throw: true } : {};
+  };
+  /** A deep shot to the deepest man, `extra` yards past where he'll be (0 = on the money, 8 = overthrown). */
+  const deepShot =
+    (extra: number): Bot =>
+    (p) => {
+      if (!p.canThrow() || p.time < 2.2) return {};
+      const r = deepest(p);
+      if (!r || r.routeIdx < r.route!.length - 1) return {};
+      const at = leadAlongRoute(p, r);
+      return { aim: { x: at.x + extra, y: at.y }, throw: true };
+    };
+  /** Chuck it 50 yards down the middle, where the safeties live. */
+  const prayer: Bot = (p) => (p.canThrow() && p.time > 2.2 ? { aim: { x: p.los + 50, y: 0 }, throw: true } : {});
+  /** Chuck it 50 yards down the deepest receiver's side, no matter who's around him. */
+  const chuck: Bot = (p) => (p.canThrow() && p.time > 2.2 ? { aim: { x: p.los + 50, y: deepest(p).y }, throw: true } : {});
+  /** Stand in the pocket for `t` seconds, then throw to whoever is most open. */
+  const holdThen =
+    (t: number): Bot =>
+    (p) => {
+      if (!p.canThrow() || p.time < t) return {};
+      const r = mostOpen(p, false);
+      return r ? { aim: leadAlongRoute(p, r), throw: true } : {};
+    };
+
+  function tally(ids: PlayId[], bot: Bot) {
+    const plays = ids.flatMap((id) => seeds(N).map((s) => run(id, s, bot, AVG)));
+    const thrown = plays.filter((r) => r.events.includes('throw'));
+    const kind = (k: string) => plays.filter((r) => r.o.kind === k).length;
+    return {
+      thrown: thrown.length,
+      cmp: kind('catch') / Math.max(1, thrown.length),
+      int: kind('interception') / Math.max(1, thrown.length),
+      sacks: kind('sack') / plays.length,
+    };
+  }
+
+  it('completes a fair share of sensible throws, with a few picks', () => {
+    const t = tally(['slants', 'quick_outs', 'dagger', 'comebacks', 'four_verts', 'post_dig'], openReceiver);
+    expect(t.thrown).toBeGreaterThan(120);
+    expect(t.cmp).toBeGreaterThan(0.45);
+    expect(t.cmp).toBeLessThan(0.7);
+    expect(t.int).toBeGreaterThan(0.01);
+    expect(t.int).toBeLessThan(0.09);
+  });
+
+  it('punishes overthrows and prayers instead of letting the receiver run under them', () => {
+    const deep: PlayId[] = ['four_verts', 'post_dig', 'dagger', 'hail_mary'];
+    const onTarget = tally(deep, deepShot(0));
+    const over = tally(deep, deepShot(8));
+    expect(onTarget.cmp).toBeGreaterThan(0.3);
+    expect(over.cmp).toBeLessThan(0.25);
+    expect(over.cmp).toBeLessThan(onTarget.cmp / 2);
+    expect(over.int).toBeGreaterThan(0.05);
+    const heaves = [tally(deep, prayer), tally(deep, chuck)];
+    for (const h of heaves) expect(h.cmp).toBeLessThan(0.1);
+    expect(heaves[1].int).toBeGreaterThan(0.03);
+  });
+
+  it('gets the QB sacked when he holds it too long', () => {
+    const ids: PlayId[] = ['dagger', 'four_verts', 'comebacks'];
+    const three = tally(ids, holdThen(3));
+    const five = tally(ids, holdThen(5));
+    expect(three.sacks).toBeGreaterThan(0.02);
+    expect(three.sacks).toBeLessThan(0.16);
+    expect(five.sacks).toBeGreaterThan(0.5);
+  });
+
+  it('never lets a receiver outrun his own top speed to get to a ball', () => {
+    for (const s of seeds(8)) {
+      const p = new LivePlay({ draft: AVG, play: playById('four_verts'), state: live(), seed: s });
+      p.snap();
+      for (let f = 0; f < 60 * 12 && !p.outcome; f++) {
+        p.step(1 / 60, chuck(p));
+        for (const id of ['wr1', 'wr2', 'te', 'rb'] as const) {
+          const a = p.actors.get(id)!;
+          expect(Math.hypot(a.vx, a.vy)).toBeLessThanOrEqual(a.top + 1e-6);
+        }
+      }
+    }
   });
 });
