@@ -731,7 +731,8 @@ export class FieldScene {
           rate = 9 / (Math.PI * 2);
           break;
         default:
-          clip = k < 0.3 ? 'jog' : 'run';
+          // The model blends jog into sprint by ground speed itself
+          clip = 'run';
           pose = P.runPose(a.phase, k);
           rate = gaitRate;
       }
@@ -745,7 +746,7 @@ export class FieldScene {
     a.yaw = angleLerp(a.yaw, wantYaw, damp(pre ? 12 : 18, dt));
     if (a.gltf) {
       // Clips carry the whole motion, falls included
-      a.gltf.play(clip, { cyclesPerSecond: rate, speed: oneShotSpeed });
+      a.gltf.play(clip, { cyclesPerSecond: rate, speed: oneShotSpeed, groundSpeed: speed, since: sim && clip === 'catch' ? live!.time - sim.actionAt : undefined });
       a.gltf.update(dt);
     } else {
       a.pose = P.blend(a.pose, pose, damp(fall > 0 ? 9 : 15, dt));
