@@ -422,6 +422,12 @@ for name, (h, t, parent) in BONES.items():
 bpy.ops.object.mode_set(mode="OBJECT")
 
 body.parent = rig
+# One level of Catmull-Clark subdivision rounds off the lathes and spheres (helmet shell,
+# pads, limbs, facemask bars); it is applied on export, weights and UVs interpolated
+sub = body.modifiers.new("Subdivide", "SUBSURF")
+sub.levels = 1
+sub.render_levels = 1
+sub.uv_smooth = "PRESERVE_BOUNDARIES"
 mod = body.modifiers.new("Armature", "ARMATURE")
 mod.object = rig
 
@@ -549,23 +555,60 @@ def block_pose(phase, push):
 CARRY_TUCK = {"shR": v3(-0.15, 0, -0.08), "elR": v3(-1.95, 0.35, 0), "wrR": v3(0.2, 0, 0)}
 QB_HOLD = {"shL": v3(-0.85, 0, 0.1), "elL": v3(-1.35), "shR": v3(-0.85, 0, -0.1), "elR": v3(-1.35)}
 UPPER = ["spine", "chest", "neck", "head", "shL", "elL", "wrL", "shR", "elR", "wrR"]
+def spline_keys(keys, u, joints=None):
+    """Pose at u from (u, pose) keys, through every key on a C1 cubic (Catmull-Rom tangents,
+    eased at the ends), so the motion flows through the keys instead of stopping at each."""
+    if u <= keys[0][0]:
+        return dict(keys[0][1])
+    if u >= keys[-1][0]:
+        return dict(keys[-1][1])
+    i = next(k for k in range(1, len(keys)) if u <= keys[k][0])
+    t0, t1 = keys[i - 1][0], keys[i][0]
+    h = t1 - t0
+    x = (u - t0) / h
+    h00, h10, h01, h11 = 2 * x**3 - 3 * x**2 + 1, x**3 - 2 * x**2 + x, -2 * x**3 + 3 * x**2, x**3 - x**2
+    names = joints or sorted({j for _, p in keys for j in p})
+    out = {}
+    for j in names:
+        val = [kp.get(j, v3()) for _, kp in keys]
+
+        def tangent(k, c):
+            if k == 0 or k == len(keys) - 1:
+                return 0.0
+            return (val[k + 1][c] - val[k - 1][c]) / (keys[k + 1][0] - keys[k - 1][0])
+
+        out[j] = [h00 * val[i - 1][c] + h10 * h * tangent(i - 1, c) + h01 * val[i][c] + h11 * h * tangent(i, c) for c in range(3)]
+    return out
+
+
+# A right-handed drop-back throw, keyed from broadcast footage of NFL quarterbacks: the
+# ball comes up to the ear with both hands, the front (left) foot strides at the target,
+# the hips open first while the shoulders stay coiled (separation), the elbow leads the
+# ball over the top, and the arm follows through to the opposite hip as the back leg
+# swings through. The ball leaves the hand at u = 0.8 (THROW_RELEASE in gltfPlayer.ts).
 THROW_KEYS = [
-    (0.0, {"spine": v3(0.15), "shL": v3(-0.85, 0, 0.1), "elL": v3(-1.35), "shR": v3(-0.85, 0, -0.1), "elR": v3(-1.35)}),
-    (0.6, {"spine": v3(-0.05, 0.6), "chest": v3(0, 0.25), "shL": v3(-1.45, 0, 0.3), "elL": v3(-0.45), "shR": v3(0.35, 0, -1.5), "elR": v3(0, 0, -1.75), "wrR": v3(0.3)}),
-    # Release: arm high and over the top, then follow through across the body
-    (0.8, {"spine": v3(0.25, -0.25), "chest": v3(0.05, -0.15), "shL": v3(-0.5, 0, 0.45), "elL": v3(-1.2), "shR": v3(-2.55, 0, -0.35), "elR": v3(-0.25), "wrR": v3(-0.4)}),
-    (1.0, {"spine": v3(0.55, -0.45), "chest": v3(0.1, -0.15), "shL": v3(0.1, 0, 0.35), "elL": v3(-1.3), "shR": v3(-0.9, 0, 0.55), "elR": v3(-0.7), "wrR": v3(-0.4)}),
+    (0.0, {"spine": v3(0.22), "pelvis": v3(), "shL": v3(-0.85, 0, 0.1), "elL": v3(-1.35), "shR": v3(-0.85, 0, -0.1), "elR": v3(-1.35),
+           "hipL": v3(-0.3, 0, 0.1), "knL": v3(0.45), "hipR": v3(-0.3, 0, -0.1), "knR": v3(0.45)}),
+    (0.24, {"spine": v3(0.12, 0.35), "chest": v3(0, 0.15), "pelvis": v3(0, 0.3), "neck": v3(-0.05, -0.6),
+            "shL": v3(-1.15, 0, 0.25), "elL": v3(-1.05), "shR": v3(-0.45, 0, -0.85), "elR": v3(0, 0, -1.9), "wrR": v3(0.15),
+            "hipL": v3(-0.42, 0, 0.12), "knL": v3(0.55), "hipR": v3(-0.25, 0, -0.1), "knR": v3(0.5)}),
+    (0.46, {"spine": v3(-0.05, 0.5), "chest": v3(0, 0.28), "pelvis": v3(0, 0.55), "neck": v3(-0.05, -1.0),
+            "shL": v3(-1.45, 0, 0.3), "elL": v3(-0.45), "shR": v3(0.35, 0, -1.5), "elR": v3(0, 0, -1.75), "wrR": v3(0.3),
+            "hipL": v3(-0.42, 0, 0.14), "knL": v3(0.18), "hipR": v3(0.05, 0, -0.1), "knR": v3(0.55)}),
+    (0.63, {"spine": v3(0.05, 0.45), "chest": v3(0, 0.2), "pelvis": v3(0, 0.05), "neck": v3(-0.05, -0.5),
+            "shL": v3(-0.95, 0, 0.55), "elL": v3(-1.3), "shR": v3(-0.55, 0, -1.45), "elR": v3(0, 0, -1.6), "wrR": v3(0.2),
+            "hipL": v3(-0.45, 0, 0.12), "knL": v3(0.15), "hipR": v3(0.25, 0, -0.1), "knR": v3(0.5)}),
+    (0.8, {"spine": v3(0.3, -0.25), "chest": v3(0.05, -0.15), "pelvis": v3(0, -0.35), "neck": v3(-0.1, 0.1),
+           "shL": v3(-0.4, 0, 0.5), "elL": v3(-1.3), "shR": v3(-2.55, 0, -0.35), "elR": v3(-0.25), "wrR": v3(-0.4),
+           "hipL": v3(-0.36, 0, 0.1), "knL": v3(0.18), "hipR": v3(0.35, 0, -0.08), "knR": v3(0.7)}),
+    (1.0, {"spine": v3(0.6, -0.45), "chest": v3(0.1, -0.15), "pelvis": v3(0, -0.45), "neck": v3(-0.35, 0.2),
+           "shL": v3(0.2, 0, 0.35), "elL": v3(-1.3), "shR": v3(-0.9, 0, 0.55), "elR": v3(-0.7), "wrR": v3(-0.4),
+           "hipL": v3(-0.25, 0, 0.1), "knL": v3(0.3), "hipR": v3(-0.3, 0, -0.06), "knR": v3(1.0)}),
 ]
 
 
 def throw_pose(u):
-    if u <= THROW_KEYS[0][0]:
-        return THROW_KEYS[0][1]
-    for i in range(1, len(THROW_KEYS)):
-        if u <= THROW_KEYS[i][0]:
-            k = (u - THROW_KEYS[i - 1][0]) / (THROW_KEYS[i][0] - THROW_KEYS[i - 1][0])
-            return blend(THROW_KEYS[i - 1][1], THROW_KEYS[i][1], k * k * (3 - 2 * k), UPPER)
-    return THROW_KEYS[-1][1]
+    return flat_feet(spline_keys(THROW_KEYS, u), 0.85)
 
 
 CATCH_REACH = {"shL": v3(-2.25, 0, -0.05), "elL": v3(-0.45), "shR": v3(-2.25, 0, 0.05), "elR": v3(-0.45), "neck": v3(-0.25), "head": v3(-0.2)}
@@ -819,21 +862,24 @@ CATCH_LEN = 0.8
 def catch_pose(u):
     t = u * CATCH_LEN
     base = gait_pose("run", 0.0)
-    reach = {
-        "spine": v3(0.12), "chest": v3(-0.08), "neck": v3(-0.32), "head": v3(-0.18),
-        "shL": v3(-1.62, 0, -0.18), "elL": v3(-0.6, 0.3, 0), "wrL": v3(-0.25, 0, 0.2),
-        "shR": v3(-1.62, 0, 0.18), "elR": v3(-0.6, -0.3, 0), "wrR": v3(-0.25, 0, -0.2),
-    }
-    secure = {
-        "spine": v3(0.28), "chest": v3(0.05), "neck": v3(-0.25), "head": v3(0.05),
-        "shL": v3(-0.75, 0, 0.0), "elL": v3(-1.95, 0.4, 0), "wrL": v3(0.1, 0, 0.2),
-        "shR": v3(-0.3, 0, -0.1), "elR": v3(-1.95, 0.35, 0), "wrR": v3(0.25, 0, 0),
-    }
-    if t <= CATCH_ARRIVE:
-        k = ease(t / (CATCH_ARRIVE * 0.85))
-        return overlay(base, reach, k)
-    k = ease((t - CATCH_ARRIVE) / 0.25)
-    return overlay(overlay(base, reach), secure, k)
+    # Eyes to the ball, hands up in a diamond (thumbs together) in front of the face, a
+    # little give as it arrives, then the ball comes down and is tucked under the right arm
+    rise = {"neck": v3(-0.28, 0), "head": v3(-0.12),
+            "shL": v3(-1.05, 0, 0.05), "elL": v3(-1.25, 0.2, 0), "wrL": v3(-0.1, 0, 0.1),
+            "shR": v3(-1.05, 0, -0.05), "elR": v3(-1.25, -0.2, 0), "wrR": v3(-0.1, 0, -0.1)}
+    reach = {"spine": v3(0.12), "chest": v3(-0.08), "neck": v3(-0.32), "head": v3(-0.18),
+             "shL": v3(-1.62, 0, -0.18), "elL": v3(-0.6, 0.3, 0), "wrL": v3(-0.25, 0, 0.2),
+             "shR": v3(-1.62, 0, 0.18), "elR": v3(-0.6, -0.3, 0), "wrR": v3(-0.25, 0, -0.2)}
+    give = {"spine": v3(0.2), "chest": v3(0.0), "neck": v3(-0.3), "head": v3(-0.08),
+            "shL": v3(-1.3, 0, -0.1), "elL": v3(-1.25, 0.35, 0), "wrL": v3(-0.05, 0, 0.2),
+            "shR": v3(-1.3, 0, 0.1), "elR": v3(-1.25, -0.35, 0), "wrR": v3(-0.05, 0, -0.2)}
+    secure = {"spine": v3(0.28), "chest": v3(0.05), "neck": v3(-0.25), "head": v3(0.05),
+              "shL": v3(-0.75, 0, 0.0), "elL": v3(-1.95, 0.4, 0), "wrL": v3(0.1, 0, 0.2),
+              "shR": v3(-0.3, 0, -0.1), "elR": v3(-1.95, 0.35, 0), "wrR": v3(0.25, 0, 0)}
+    start = {j: base.get(j, v3()) for j in UPPER}
+    keys = [(0.0, start), (0.16, overlay(start, rise)), (0.34, overlay(start, reach)), (CATCH_ARRIVE, overlay(start, reach)),
+            (0.5, overlay(start, give)), (0.66, overlay(start, secure)), (CATCH_LEN, overlay(start, secure))]
+    return overlay(base, spline_keys(keys, t, UPPER))
 
 
 def breathe(base, u, amp=0.025):
@@ -858,7 +904,7 @@ gait_clip("run", 30, carry=True, label="run_carry")
 clip("backpedal", 16, lambda u: (backpedal_pose(u * TAU, 1.0, 0.5),), step=1)
 clip("pass_set", 16, lambda u: (backpedal_pose(u * TAU, 0.8, 0.8),), step=1)
 clip("block", 24, lambda u: (block_pose(u * TAU, 1.0),), step=2)
-clip("throw", 21, lambda u: (overlay(STANCE_GUN if u < 0.05 else blend(STANCE_GUN, STAND, 0.5), throw_pose(min(1.0, u * 1.25))),), step=1)
+clip("throw", 21, lambda u: (overlay(blend(STANCE_GUN, STAND, 0.5), throw_pose(min(1.0, u * 1.25))),), step=1)
 clip("qb_hold", 40, lambda u: (breathe(overlay(blend(STANCE_GUN, STAND, 0.4), QB_HOLD), u),), step=8)
 clip("catch", int(CATCH_LEN * FPS), lambda u: (catch_pose(u), 0.0, 0.0, 0.0, gait_height(GAITS["run"], 0.0)), step=1)
 
@@ -889,7 +935,7 @@ bpy.ops.export_scene.gltf(
     export_format="GLB",
     use_selection=True,
     export_yup=True,
-    export_apply=False,
+    export_apply=True,
     export_texcoords=True,
     export_normals=True,
     export_materials="EXPORT",
@@ -902,4 +948,4 @@ bpy.ops.export_scene.gltf(
     export_extras=True,
 )
 tris = sum(len(p.vertices) - 2 for p in me.polygons)
-print(f"EXPORTED {OUT}: {len(me.vertices)} verts, {tris} tris, {len([a for a in bpy.data.actions])} clips")
+print(f"EXPORTED {OUT}: base {len(me.vertices)} verts, {tris} tris (x4 after subdivision), {len([a for a in bpy.data.actions])} clips")

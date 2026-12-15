@@ -1,10 +1,10 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { Defense, DraftState, Player, PlayOutcome } from '@/types/game';
 import { DEFENSE, OFFENSE, formation } from '@/lib/playAnimation';
 import type { Actor as SimActor, ActorId, LiveEvent, LivePlay } from '@/lib/live/livePlay';
 import { WINDUP } from '@/lib/live/livePlay';
 import { BULLET_HOLD, ballAt } from '@/lib/live/throw';
+import { RenderPipeline, stadiumEnvironment } from './render';
 import type { Pt } from '@/lib/live/throw';
 import { PlayerLook, PlayerModel, Pose } from './player';
 import { ClipName, GltfPlayer, THROW_RELEASE, UpperClip, isOneShot, loadPlayerAsset } from './gltfPlayer';
@@ -92,6 +92,9 @@ export class FieldScene {
   private readonly camera = new THREE.PerspectiveCamera(44, 16 / 9, 0.3, 600);
   private readonly stadium: Stadium;
   private readonly key: THREE.DirectionalLight;
+  /** A second, weaker floodlight from the far side: night games throw more than one shadow. */
+  private readonly key2: THREE.DirectionalLight;
+  private readonly pipeline: RenderPipeline;
   private readonly actors = new Map<Id, Actor>();
   private readonly ball: THREE.Group;
   private readonly clock = new THREE.Clock();
@@ -152,7 +155,7 @@ export class FieldScene {
     r.shadowMap.enabled = true;
     r.shadowMap.type = THREE.PCFSoftShadowMap;
     r.toneMapping = THREE.ACESFilmicToneMapping;
-    r.toneMappingExposure = 0.95;
+    r.toneMappingExposure = 1.0;
     r.outputColorSpace = THREE.SRGBColorSpace;
     r.domElement.style.display = 'block';
     r.domElement.style.touchAction = 'none';
@@ -160,34 +163,37 @@ export class FieldScene {
 
     const s = this.scene;
     s.background = new THREE.Color('#050916');
-    s.fog = new THREE.Fog('#070C1F', 120, 260);
-    const pm = new THREE.PMREMGenerator(r);
-    s.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
-    s.environmentIntensity = 0.35;
-    pm.dispose();
-
-    s.add(new THREE.HemisphereLight('#AFC3FF', '#1B3A1B', 0.75));
-    this.key = new THREE.DirectionalLight('#FFF4E2', 2.6);
-    this.key.castShadow = true;
-    this.key.shadow.mapSize.set(2048, 2048);
-    const sc = this.key.shadow.camera;
-    sc.left = -30;
-    sc.right = 30;
-    sc.top = 30;
-    sc.bottom = -30;
-    sc.near = 1;
-    sc.far = 140;
-    this.key.shadow.bias = -0.0004;
-    this.key.shadow.normalBias = 0.02;
-    s.add(this.key, this.key.target);
-    const fill = new THREE.DirectionalLight('#B8C8FF', 0.7);
-    fill.position.set(40, 30, -60);
-    s.add(fill);
+    // Light haze in the bowl: the far stands fade into the glow of the lights
+    s.fog = new THREE.Fog('#0C1430', 110, 290);
+    s.environment = stadiumEnvironment(r);
+    s.environmentIntensity = 0.85;
 
     const small = window.innerWidth < 768;
+    s.add(new THREE.HemisphereLight('#9FB4E8', '#18301A', 0.3));
+    const flood = (color: string, intensity: number, map: number) => {
+      const l = new THREE.DirectionalLight(color, intensity);
+      l.castShadow = true;
+      l.shadow.mapSize.set(map, map);
+      const sc = l.shadow.camera;
+      sc.left = -32;
+      sc.right = 32;
+      sc.top = 32;
+      sc.bottom = -32;
+      sc.near = 1;
+      sc.far = 160;
+      l.shadow.bias = -0.00025;
+      l.shadow.normalBias = 0.025;
+      l.shadow.radius = 3;
+      s.add(l, l.target);
+      return l;
+    };
+    this.key = flood('#FFF0DA', 3.1, small ? 1024 : 4096);
+    this.key2 = flood('#E4ECFF', 1.15, small ? 512 : 2048);
+    this.key2.castShadow = !small;
+
     this.stadium = new Stadium(defense, r.capabilities.maxTextureSize >= 4096 && !small ? 4096 : 2048, small);
-    if (small) this.key.shadow.mapSize.set(1024, 1024);
     s.add(this.stadium.group);
+    this.pipeline = new RenderPipeline(r, s, this.camera, small ? 'medium' : 'high');
 
     this.ball = this.buildBall();
     s.add(this.ball);
@@ -311,13 +317,14 @@ export class FieldScene {
       this.time += 1 / fps;
       this.update(1 / fps);
     }
-    this.renderer.render(this.scene, this.camera);
+    this.pipeline.render();
   }
 
   resize() {
     const w = this.host.clientWidth || 800;
     const h = this.host.clientHeight || 450;
     this.renderer.setSize(w, h, false);
+    this.pipeline.setSize(w, h);
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     this.camera.aspect = w / h;
@@ -344,6 +351,7 @@ export class FieldScene {
       (o.material as THREE.Material).dispose();
     });
     this.stadium.dispose();
+    this.pipeline.dispose();
     this.scene.environment?.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
@@ -580,7 +588,7 @@ export class FieldScene {
     const dt = Math.min(0.1, this.clock.getDelta());
     this.time += dt;
     this.update(dt);
-    this.renderer.render(this.scene, this.camera);
+    this.pipeline.render(dt * 1000);
   };
 
   /** Hold the tableau, fade to black, then come back with `next` (or the base formation). */
@@ -1016,5 +1024,7 @@ export class FieldScene {
     const focus = this.camLook;
     this.key.position.set(focus.x - 22, 48, focus.z + 18);
     this.key.target.position.copy(focus);
+    this.key2.position.set(focus.x + 30, 40, focus.z - 16);
+    this.key2.target.position.copy(focus);
   }
 }

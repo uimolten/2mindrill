@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Defense } from '@/types/game';
 import { appFont } from './textures';
 import { uniformFor } from './uniforms';
+import { makeTurf } from './grass';
 
 /**
  * World coordinates: 1 unit = 1 yard. Field x (yards from your own goal line, end
@@ -29,11 +30,11 @@ function fieldTexture(defense: Defense, maxSize: number): THREE.CanvasTexture {
   const cy = (x: number) => (110 + MARGIN - x) * ppy;
 
   // Sideline turf
-  ctx.fillStyle = '#1B5A2E';
+  ctx.fillStyle = '#25522A';
   ctx.fillRect(0, 0, Wd, H);
   // Field of play: mowing stripes every 5 yards
   for (let x = -10; x < 110; x += 5) {
-    ctx.fillStyle = Math.floor((x + 10) / 5) % 2 ? '#2A7238' : '#266A34';
+    ctx.fillStyle = Math.floor((x + 10) / 5) % 2 ? '#2E6230' : '#2B5D2D';
     ctx.fillRect(cx(-HALF_WIDTH), cy(x + 5), HALF_WIDTH * 2 * ppy, 5 * ppy);
   }
   // Grain: fine speckle so the turf is not flat color up close
@@ -168,26 +169,105 @@ function ribbonTexture(defense: Defense): THREE.CanvasTexture {
   return t;
 }
 
-/** A spectator: torso and head, one merged geometry for instancing. */
+/** A spectator: tapered torso with shoulders and a round head, one merged geometry for instancing. */
 function fanGeometry(): THREE.BufferGeometry {
-  const torso = new THREE.BoxGeometry(0.42, 0.55, 0.26).translate(0, 0.32, 0);
-  const head = new THREE.BoxGeometry(0.2, 0.22, 0.2).translate(0, 0.73, 0);
+  const parts = [
+    new THREE.CylinderGeometry(0.19, 0.15, 0.5, 7, 1).translate(0, 0.3, 0),
+    new THREE.SphereGeometry(0.21, 7, 3, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.45, 0.7).translate(0, 0.54, 0),
+    new THREE.IcosahedronGeometry(0.105, 1).scale(1, 1.12, 1).translate(0, 0.72, 0.01),
+  ].map((g) => g.toNonIndexed());
   const merged = new THREE.BufferGeometry();
-  const a = torso.toNonIndexed();
-  const b = head.toNonIndexed();
   for (const name of ['position', 'normal']) {
-    const x = a.getAttribute(name).array as Float32Array;
-    const y = b.getAttribute(name).array as Float32Array;
-    const out = new Float32Array(x.length + y.length);
-    out.set(x);
-    out.set(y, x.length);
+    const arrays = parts.map((g) => g.getAttribute(name).array as Float32Array);
+    const out = new Float32Array(arrays.reduce((n, x) => n + x.length, 0));
+    let o = 0;
+    for (const x of arrays) {
+      out.set(x, o);
+      o += x.length;
+    }
     merged.setAttribute(name, new THREE.BufferAttribute(out, 3));
   }
   // Mark head vertices so the shader can keep them skin-toned
-  const isHead = new Float32Array(a.getAttribute('position').count + b.getAttribute('position').count);
-  isHead.fill(1, a.getAttribute('position').count);
+  const counts = parts.map((g) => g.getAttribute('position').count);
+  const isHead = new Float32Array(counts.reduce((n, c) => n + c, 0));
+  isHead.fill(1, counts[0] + counts[1]);
   merged.setAttribute('aHead', new THREE.BufferAttribute(isHead, 1));
   return merged;
+}
+
+/** Seat rows for the decks: team-colored seat backs with shadowed gaps, one row per texel row. */
+function seatTexture(color: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 32;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#101218';
+  ctx.fillRect(0, 0, 64, 32);
+  for (let y = 0; y < 32; y += 8) {
+    for (let x = 0; x < 64; x += 8) {
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.55;
+      ctx.fillRect(x + 1, y + 1, 6, 4);
+      ctx.globalAlpha = 1;
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 4;
+  return t;
+}
+
+/** The upper deck's crowd, painted: at that distance a texture reads better than geometry. */
+function crowdTexture(palette: string[]): THREE.CanvasTexture {
+  const W = 1024;
+  const H = 256;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#14151c';
+  ctx.fillRect(0, 0, W, H);
+  let seed = 3;
+  const r = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const rows = 16;
+  const rh = H / rows;
+  for (let row = 0; row < rows; row++) {
+    for (let x = 0; x < W; x += 6 + r() * 3) {
+      if (r() < 0.06) continue;
+      const y = row * rh + rh * 0.35;
+      ctx.fillStyle = palette[Math.floor(r() * palette.length)];
+      ctx.globalAlpha = 0.65 + r() * 0.35;
+      ctx.beginPath();
+      ctx.ellipse(x, y + rh * 0.32, 2.6, rh * 0.32, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = ['#6b4a35', '#8a6247', '#3e2a1e', '#b38866'][Math.floor(r() * 4)];
+      ctx.beginPath();
+      ctx.arc(x, y - rh * 0.05, 1.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = THREE.RepeatWrapping;
+  t.anisotropy = 4;
+  return t;
+}
+
+/** Soft radial glare for the floodlights; the bloom pass spreads it further. */
+function glareTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0, 'rgba(255,250,235,1)');
+  g.addColorStop(0.12, 'rgba(255,244,220,0.55)');
+  g.addColorStop(0.4, 'rgba(255,236,200,0.12)');
+  g.addColorStop(1, 'rgba(255,236,200,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
 }
 
 export class Stadium {
@@ -201,16 +281,17 @@ export class Stadium {
   constructor(defense: Defense, maxTexture: number, private readonly lite = false) {
     const g = this.group;
     // Ground around the field
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(130, 220), new THREE.MeshStandardMaterial({ color: '#174D27', roughness: 0.95 }));
+    const groundMat = new THREE.MeshStandardMaterial({ color: '#244A27', roughness: 0.95 });
+    makeTurf(groundMat, { stripeYards: 0, widthYards: 130, lengthYards: 220 });
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(130, 220), groundMat);
     ground.rotation.x = -Math.PI / 2;
     ground.position.copy(W(50, 0, -0.02));
     ground.receiveShadow = true;
     g.add(ground);
 
-    const field = new THREE.Mesh(
-      new THREE.PlaneGeometry(TEX_WID, TEX_LEN),
-      new THREE.MeshStandardMaterial({ map: fieldTexture(defense, maxTexture), roughness: 0.92, metalness: 0 }),
-    );
+    const fieldMat = new THREE.MeshStandardMaterial({ map: fieldTexture(defense, maxTexture), roughness: 0.92, metalness: 0 });
+    makeTurf(fieldMat, { widthYards: TEX_WID, lengthYards: TEX_LEN });
+    const field = new THREE.Mesh(new THREE.PlaneGeometry(TEX_WID, TEX_LEN), fieldMat);
     field.rotation.x = -Math.PI / 2;
     field.position.copy(W(50, 0, 0));
     field.receiveShadow = true;
@@ -302,7 +383,7 @@ export class Stadium {
     const rowRise = 0.62;
     const fanGeo = fanGeometry();
     const total = sections.reduce((n, s) => n + Math.floor(s.len / seatGap) * rows, 0);
-    const fanMat = new THREE.MeshLambertMaterial({ vertexColors: false });
+    const fanMat = new THREE.MeshStandardMaterial({ roughness: 0.85 });
     const uniforms = this.crowdUniforms;
     fanMat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = uniforms.uTime;
@@ -332,39 +413,94 @@ export class Stadium {
     let seed = 11;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
 
-    const concrete = new THREE.MeshStandardMaterial({ color: '#1a1f33', roughness: 0.95 });
+    const seats = seatTexture(home.jersey);
+    const concrete = new THREE.MeshStandardMaterial({ color: '#2a2d36', roughness: 0.9 });
+    const fascia = new THREE.MeshStandardMaterial({ color: '#0c1226', roughness: 0.55, metalness: 0.3 });
+    const steel = new THREE.MeshStandardMaterial({ color: '#1d212b', roughness: 0.5, metalness: 0.6 });
+    const suiteGlass = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffcf8a').multiplyScalar(1.15) });
+    // Floodlights are far brighter than anything else, so the bloom pass picks only them
+    const lamp = new THREE.MeshBasicMaterial({ color: new THREE.Color('#fff6e4').multiplyScalar(6) });
+    const glareMat = new THREE.SpriteMaterial({ map: glareTexture(), color: new THREE.Color('#fff4dc').multiplyScalar(2.2), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false });
+    const upperCrowd = crowdTexture([home.jersey, home.jersey, home.trim, '#e8e8e8', '#262626', '#3a4a7a', home.jersey]);
     for (const s of sections) {
       const sec = new THREE.Group();
       sec.position.copy(W(s.cx, s.cy, 0));
       sec.rotation.y = s.rot;
       g.add(sec);
-      // Wall with LED ribbon, facing the field (+z in section space)
+      // Padded wall with the LED ribbon, facing the field (+z in section space)
       const wall = new THREE.Mesh(new THREE.BoxGeometry(s.len, 1.6, 0.4), wallMat);
       wall.position.set(0, 0.8, 2.6);
       sec.add(wall);
       const rib = new THREE.Mesh(new THREE.PlaneGeometry(s.len, 0.7), ribbonMat);
       rib.position.set(0, 1.15, 2.82);
       sec.add(rib);
-      // Sloped seating deck
+      // Lower deck: seat rows under the instanced crowd
       const deckLen = rows * Math.hypot(rowDepth, rowRise);
-      const deck = new THREE.Mesh(new THREE.PlaneGeometry(s.len + 8, deckLen), concrete);
+      const seatMat = new THREE.MeshStandardMaterial({ map: seats.clone(), roughness: 0.8 });
+      seatMat.map!.repeat.set((s.len + 8) / 0.75 / 8, rows / 4);
+      seatMat.map!.needsUpdate = true;
+      const deck = new THREE.Mesh(new THREE.PlaneGeometry(s.len + 8, deckLen), seatMat);
       deck.rotation.x = -(Math.PI / 2 - Math.atan2(rowRise, rowDepth));
       deck.position.set(0, 1.6 + (rows * rowRise) / 2, 2.2 - (rows * rowDepth) / 2);
       sec.add(deck);
-      // Back wall and roof fascia with light banks
       const top = 1.6 + rows * rowRise;
-      const back = new THREE.Mesh(new THREE.BoxGeometry(s.len + 8, 9, 1), wallMat);
-      back.position.set(0, top + 3.5, 2.2 - rows * rowDepth - 0.5);
+      const backZ = 2.2 - rows * rowDepth;
+      // Suite level: a band of lit glass between the decks
+      const suites = new THREE.Mesh(new THREE.BoxGeometry(s.len + 8, 4, 3), fascia);
+      suites.position.set(0, top + 2, backZ - 1.2);
+      sec.add(suites);
+      const glass = new THREE.Mesh(new THREE.PlaneGeometry(s.len + 6, 1.5), suiteGlass);
+      glass.position.set(0, top + 1.8, backZ + 0.32);
+      sec.add(glass);
+      // Upper deck, steeper and set back, its crowd painted on
+      const upRows = this.lite ? 10 : 18;
+      const upRise = 0.78;
+      const upDepth = 0.9;
+      const upY = top + 4.2;
+      const upZ = backZ - 1.5;
+      const upLen = upRows * Math.hypot(upDepth, upRise);
+      const upMat = new THREE.MeshStandardMaterial({ map: upperCrowd.clone(), roughness: 0.9 });
+      upMat.map!.repeat.set((s.len + 12) / 60, 1);
+      upMat.map!.offset.x = s.cx * 0.013 + s.cy * 0.007;
+      upMat.map!.needsUpdate = true;
+      const upper = new THREE.Mesh(new THREE.PlaneGeometry(s.len + 12, upLen), upMat);
+      upper.rotation.x = -(Math.PI / 2 - Math.atan2(upRise, upDepth));
+      upper.position.set(0, upY + (upRows * upRise) / 2, upZ - (upRows * upDepth) / 2);
+      sec.add(upper);
+      const upFront = new THREE.Mesh(new THREE.BoxGeometry(s.len + 12, 1.2, 0.5), fascia);
+      upFront.position.set(0, upY - 0.2, upZ + 0.2);
+      sec.add(upFront);
+      const upRib = new THREE.Mesh(new THREE.PlaneGeometry(s.len + 12, 0.55), ribbonMat);
+      upRib.position.set(0, upY - 0.2, upZ + 0.46);
+      sec.add(upRib);
+      // Roof canopy over the upper deck, floodlights along its edge
+      const roofY = upY + upRows * upRise + 5;
+      const roofZ = upZ - (upRows * upDepth) / 2 + 2;
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(s.len + 16, 0.8, upRows * upDepth + 10), steel);
+      roof.position.set(0, roofY, roofZ);
+      sec.add(roof);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(s.len + 16, roofY - upY + 2, 1), concrete);
+      back.position.set(0, (roofY + upY) / 2, upZ - upRows * upDepth - 0.5);
       sec.add(back);
-      const lights = new THREE.Mesh(new THREE.PlaneGeometry(s.len * 0.92, 1.1), new THREE.MeshBasicMaterial({ color: '#FFF6DD', toneMapped: false }));
-      lights.position.set(0, top + 6.6, 2.2 - rows * rowDepth + 0.05);
-      lights.rotation.x = -0.35;
-      sec.add(lights);
+      const lampZ = roofZ + (upRows * upDepth + 10) / 2 - 0.4;
+      const banks = Math.max(3, Math.round(s.len / 22));
+      for (let i = 0; i < banks; i++) {
+        const x = -s.len / 2 + ((i + 0.5) * s.len) / banks;
+        const bank = new THREE.Mesh(new THREE.PlaneGeometry(6, 1.6), lamp);
+        bank.position.set(x, roofY - 0.9, lampZ);
+        bank.rotation.x = -0.6;
+        sec.add(bank);
+        const glare = new THREE.Sprite(glareMat);
+        glare.position.set(x, roofY - 0.9, lampZ + 0.6);
+        glare.scale.setScalar(this.lite ? 10 : 14);
+        sec.add(glare);
+      }
 
       sec.updateMatrixWorld(true);
       const perRow = Math.floor(s.len / seatGap);
       for (let r = 0; r < rows; r++) {
         for (let k = 0; k < perRow; k++) {
+          if (rnd() < 0.04) continue; // an empty seat here and there
           const local = new THREE.Vector3(-s.len / 2 + (k + 0.5) * seatGap + (rnd() - 0.5) * 0.12, 1.6 + r * rowRise + 0.05, 2.0 - r * rowDepth - 0.3);
           local.applyMatrix4(sec.matrixWorld);
           q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), s.rot + (rnd() - 0.5) * 0.3);

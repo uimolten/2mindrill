@@ -175,6 +175,45 @@ function cached(key: string, make: () => THREE.Material): THREE.Material {
   }
   return m;
 }
+let knit: THREE.DataTexture | null = null;
+/** Tiny mesh-knit normal map: rows of raised stitches, tiled over jerseys and pants. */
+function knitNormal(): THREE.DataTexture {
+  if (knit) return knit;
+  const N = 32;
+  const h = (x: number, y: number) => {
+    // Offset rows of rounded stitches
+    const row = Math.floor(y / 4);
+    const u = ((x + (row % 2) * 2) % 4) / 4 - 0.5;
+    const v = (y % 4) / 4 - 0.5;
+    return Math.max(0, 1 - (u * u + v * v) * 3.2);
+  };
+  const data = new Uint8Array(N * N * 4);
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const dx = (h((x + 1) % N, y) - h((x + N - 1) % N, y)) * 1.5;
+      const dy = (h(x, (y + 1) % N) - h(x, (y + N - 1) % N)) * 1.5;
+      const l = Math.hypot(dx, dy, 1);
+      const i = (y * N + x) * 4;
+      data[i] = ((-dx / l) * 0.5 + 0.5) * 255;
+      data[i + 1] = ((dy / l) * 0.5 + 0.5) * 255;
+      data[i + 2] = ((1 / l) * 0.5 + 0.5) * 255;
+      data[i + 3] = 255;
+    }
+  }
+  knit = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
+  knit.wrapS = knit.wrapT = THREE.RepeatWrapping;
+  knit.repeat.set(40, 20);
+  knit.generateMipmaps = true;
+  knit.minFilter = THREE.LinearMipmapLinearFilter;
+  knit.magFilter = THREE.LinearFilter;
+  knit.needsUpdate = true;
+  return knit;
+}
+
+/** Fabric: soft sheen at grazing angles (the jersey's shine under the lights) and a knit. */
+const fabric = (color: string, roughness: number) =>
+  cached(`fabric:${color}:${roughness}`, () => new THREE.MeshPhysicalMaterial({ color, roughness, sheen: 0.6, sheenRoughness: 0.45, sheenColor: new THREE.Color('#ffffff').lerp(new THREE.Color(color), 0.5), normalMap: knitNormal(), normalScale: new THREE.Vector2(0.25, 0.25) }));
+
 const std = (color: string, roughness: number, metalness = 0) =>
   cached(`std:${color}:${roughness}:${metalness}`, () => new THREE.MeshStandardMaterial({ color, roughness, metalness }));
 
@@ -199,7 +238,7 @@ export class GltfPlayer {
   readonly stride: { jog: number; run: number };
   private readonly mixer: THREE.AnimationMixer;
   private readonly actions = new Map<string, THREE.AnimationAction>();
-  private readonly jersey: THREE.MeshStandardMaterial;
+  private readonly jersey: THREE.MeshPhysicalMaterial;
   private current: ClipName | null = null;
   /** The clip actually playing on the base layer: a gait's legs-only copy while an upper clip runs. */
   private base: string | null = null;
@@ -223,16 +262,24 @@ export class GltfPlayer {
 
     const model = cloneSkinned(asset.scene);
     const rnd = mulberry(look.seed);
-    this.jersey = new THREE.MeshStandardMaterial({ map: gltfJerseyTexture(u, look.number, look.name?.split(' ').slice(-1)[0]), roughness: 0.62 });
-    const skin = std(['#7A5236', '#5A3A26', '#A0714F', '#C4926D'][Math.floor(rnd() * 4)], 0.6);
+    this.jersey = new THREE.MeshPhysicalMaterial({
+      map: gltfJerseyTexture(u, look.number, look.name?.split(' ').slice(-1)[0]),
+      roughness: 0.68,
+      sheen: 0.65,
+      sheenRoughness: 0.45,
+      sheenColor: new THREE.Color('#ffffff').lerp(new THREE.Color(u.jersey), 0.5),
+      normalMap: knitNormal(),
+      normalScale: new THREE.Vector2(0.3, 0.3),
+    });
+    const skin = std(['#7A5236', '#5A3A26', '#A0714F', '#C4926D'][Math.floor(rnd() * 4)], 0.5);
     const glove = std(rnd() < 0.5 ? '#151515' : rnd() < 0.5 ? '#EDEDED' : u.trim, 0.5);
     const cleat = std(rnd() < 0.55 ? '#F4F4F4' : '#111111', 0.45);
     const byName: Record<string, THREE.Material> = {
       helmet: cached(`helmet:${u.helmet}`, () => new THREE.MeshPhysicalMaterial({ color: u.helmet, roughness: 0.28, metalness: 0.15, clearcoat: 1, clearcoatRoughness: 0.08, side: THREE.DoubleSide })),
-      mask: std(u.mask, 0.35, 0.6),
+      mask: std(u.mask, 0.3, 0.85),
       jersey: this.jersey,
-      pants: std(u.pants, 0.55),
-      socks: std(u.socks, 0.75),
+      pants: fabric(u.pants, 0.5),
+      socks: fabric(u.socks, 0.78),
       trim: std(u.trim, 0.6),
       skin,
       glove,
@@ -246,7 +293,8 @@ export class GltfPlayer {
       const name = (m.material as THREE.Material).name;
       if (byName[name]) m.material = byName[name];
       m.castShadow = name !== 'mask' && name !== 'tape';
-      m.receiveShadow = false;
+      // Self-shadowing: the helmet shades the face, pads the arms
+      m.receiveShadow = true;
       // The bind-pose bounds don't cover a player lying on the turf
       m.frustumCulled = false;
     });
