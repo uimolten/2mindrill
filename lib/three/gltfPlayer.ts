@@ -30,9 +30,100 @@ export const THROW_RELEASE = 0.45;
 /** Seconds into the catch clip when the hands are up for the ball. */
 export const CATCH_REACH = 0.2;
 
+/** Clips that can play on the upper body alone, over running legs (catching or throwing on the move). */
+export type UpperClip = 'catch' | 'throw';
+const UPPER_BONES = new Set(['spine', 'chest', 'neck', 'head', 'shL', 'elL', 'wrL', 'shR', 'elR', 'wrR']);
+const LEG_GAITS: ClipName[] = ['jog', 'run', 'run_carry'];
+
 export interface PlayerAsset {
   scene: THREE.Object3D;
-  clips: Map<ClipName, THREE.AnimationClip>;
+  /** The authored clips, plus derived ones: `<upper>_upper` and `<gait>_legs`. */
+  clips: Map<string, THREE.AnimationClip>;
+}
+
+export const isOneShot = (name: ClipName) => ONE_SHOT.has(name);
+
+const boneOf = (track: THREE.KeyframeTrack) => track.name.split('.')[0];
+
+/**
+ * Evens out a looping gait clip. The clips are sampled from sine-wave poses whose pelvis
+ * height follows whichever leg is lower, which kinks every time the feet trade: played
+ * back, the body bounces like a balloon. A few passes of circular smoothing take the
+ * kinks out of every joint, and the bob is scaled down to a runner's.
+ */
+function smoothLoop(clip: THREE.AnimationClip, passes: number, bob: number) {
+  for (const track of clip.tracks) {
+    const size = track.getValueSize();
+    const v = track.values;
+    const n = track.times.length - 1; // the last key repeats the first
+    if (n < 4) continue;
+    const quat = track instanceof THREE.QuaternionKeyframeTrack;
+    if (quat) {
+      // Keep neighbouring quaternions in the same hemisphere before averaging
+      for (let i = 1; i <= n; i++) {
+        let dot = 0;
+        for (let c = 0; c < 4; c++) dot += v[i * 4 + c] * v[(i - 1) * 4 + c];
+        if (dot < 0) for (let c = 0; c < 4; c++) v[i * 4 + c] *= -1;
+      }
+    }
+    for (let pass = 0; pass < passes; pass++) {
+      const src = Array.from(v);
+      for (let i = 0; i < n; i++) {
+        const a = (i - 1 + n) % n;
+        const b = (i + 1) % n;
+        let len = 0;
+        for (let c = 0; c < size; c++) {
+          let pa = src[a * size + c];
+          let pb = src[b * size + c];
+          if (quat) {
+            // Wrap-around neighbours may sit in the other hemisphere
+            let da = 0;
+            let db = 0;
+            for (let k = 0; k < 4; k++) {
+              da += src[a * 4 + k] * src[i * 4 + k];
+              db += src[b * 4 + k] * src[i * 4 + k];
+            }
+            if (da < 0) pa = -pa;
+            if (db < 0) pb = -pb;
+          }
+          const val = 0.25 * pa + 0.5 * src[i * size + c] + 0.25 * pb;
+          v[i * size + c] = val;
+          len += val * val;
+        }
+        if (quat) {
+          len = Math.sqrt(len) || 1;
+          for (let c = 0; c < 4; c++) v[i * 4 + c] /= len;
+        }
+      }
+      for (let c = 0; c < size; c++) v[n * size + c] = v[c];
+    }
+    if (boneOf(track) === 'pelvis' && track instanceof THREE.VectorKeyframeTrack) {
+      // Height (y) bob around its mean
+      let mean = 0;
+      for (let i = 0; i < n; i++) mean += v[i * 3 + 1];
+      mean /= n;
+      for (let i = 0; i <= n; i++) v[i * 3 + 1] = mean + (v[i * 3 + 1] - mean) * bob;
+    }
+  }
+}
+
+/** A copy of a clip with only some bones' tracks. */
+const subClip = (clip: THREE.AnimationClip, name: string, keep: (bone: string) => boolean) =>
+  new THREE.AnimationClip(name, clip.duration, clip.tracks.filter((t) => keep(boneOf(t))).map((t) => t.clone()));
+
+function refineClips(clips: Map<string, THREE.AnimationClip>) {
+  for (const g of ['jog', 'run', 'run_carry', 'backpedal', 'pass_set']) {
+    const c = clips.get(g);
+    if (c) smoothLoop(c, 3, 0.4);
+  }
+  for (const u of ['catch', 'throw'] as UpperClip[]) {
+    const c = clips.get(u);
+    if (c) clips.set(`${u}_upper`, subClip(c, `${u}_upper`, (b) => UPPER_BONES.has(b)));
+  }
+  for (const g of LEG_GAITS) {
+    const c = clips.get(g);
+    if (c) clips.set(`${g}_legs`, subClip(c, `${g}_legs`, (b) => !UPPER_BONES.has(b)));
+  }
 }
 
 let pending: Promise<PlayerAsset | null> | null = null;
@@ -43,12 +134,13 @@ export function loadPlayerAsset(url = PLAYER_MODEL_URL): Promise<PlayerAsset | n
     pending = new GLTFLoader()
       .loadAsync(url)
       .then((gltf) => {
-        const clips = new Map<ClipName, THREE.AnimationClip>();
-        for (const c of gltf.animations) clips.set(c.name as ClipName, c);
+        const clips = new Map<string, THREE.AnimationClip>();
+        for (const c of gltf.animations) clips.set(c.name, c);
         const missing = CLIPS.filter((n) => !clips.has(n));
         let skinned = false;
         gltf.scene.traverse((o) => (skinned ||= (o as THREE.SkinnedMesh).isSkinnedMesh === true));
         if (!skinned || missing.length) throw new Error(`player model is missing ${skinned ? `clips: ${missing.join(', ')}` : 'its skinned mesh'}`);
+        refineClips(clips);
         return { scene: gltf.scene, clips };
       })
       .catch((err) => {
@@ -90,9 +182,13 @@ export class GltfPlayer {
   readonly handSocket = new THREE.Object3D();
   readonly scale: number;
   private readonly mixer: THREE.AnimationMixer;
-  private readonly actions = new Map<ClipName, THREE.AnimationAction>();
+  private readonly actions = new Map<string, THREE.AnimationAction>();
   private readonly jersey: THREE.MeshStandardMaterial;
   private current: ClipName | null = null;
+  /** The clip actually playing on the base layer: a gait's legs-only copy while an upper clip runs. */
+  private base: string | null = null;
+  private upper: UpperClip | null = null;
+  private lastOpts: { cyclesPerSecond?: number; fade?: number; speed?: number } = {};
 
   constructor(
     private readonly asset: PlayerAsset,
@@ -160,11 +256,11 @@ export class GltfPlayer {
     bone.add(socket);
   }
 
-  private action(name: ClipName): THREE.AnimationAction {
+  private action(name: string): THREE.AnimationAction {
     let a = this.actions.get(name);
     if (!a) {
       a = this.mixer.clipAction(this.asset.clips.get(name)!);
-      if (ONE_SHOT.has(name)) {
+      if (ONE_SHOT.has(name as ClipName) || name.endsWith('_upper')) {
         a.setLoop(THREE.LoopOnce, 1);
         a.clampWhenFinished = true;
       }
@@ -183,14 +279,20 @@ export class GltfPlayer {
    * unless `speed` scales them (to land a release frame on a given moment).
    */
   play(name: ClipName, opts: { cyclesPerSecond?: number; fade?: number; speed?: number } = {}) {
-    const next = this.action(name);
+    this.lastOpts = opts;
+    // While an upper-body clip runs, a gait plays on the legs only
+    const actual = this.upper && LEG_GAITS.includes(name) && this.asset.clips.has(`${name}_legs`) ? `${name}_legs` : name;
+    const next = this.action(actual);
     const clip = next.getClip();
     next.timeScale = ONE_SHOT.has(name) ? (opts.speed ?? 1) : opts.cyclesPerSecond !== undefined ? Math.min(3, opts.cyclesPerSecond * clip.duration) : 1;
-    if (name === this.current) return;
-    const prev = this.current ? this.action(this.current) : null;
-    const fade = opts.fade ?? (ONE_SHOT.has(name) ? 0.12 : 0.2);
+    if (actual === this.base) return;
+    const prev = this.base ? this.action(this.base) : null;
+    const prevName = this.current;
+    const bothGaits = prevName !== null && GAITS.has(name) && GAITS.has(prevName);
+    const fade = opts.fade ?? (ONE_SHOT.has(name) ? 0.14 : bothGaits ? 0.3 : 0.24);
     next.reset();
-    if (prev && GAITS.has(name) && this.current && GAITS.has(this.current)) {
+    if (prev && bothGaits) {
+      // Carry the stride phase over, so the feet don't skip
       next.time = (prev.time / prev.getClip().duration) * clip.duration;
     }
     next.setEffectiveWeight(1);
@@ -198,10 +300,33 @@ export class GltfPlayer {
       next.play();
       prev.crossFadeTo(next, fade, false);
     } else {
-      this.mixer.stopAllAction();
+      this.actions.forEach((a, k) => {
+        if (!k.endsWith('_upper')) a.stop();
+      });
       next.play();
     }
     this.current = name;
+    this.base = actual;
+  }
+
+  /**
+   * Plays a clip on the upper body only, over whatever the legs are doing (a catch or a
+   * throw on the run); null hands the upper body back to the base clip.
+   */
+  playUpper(name: UpperClip | null, speed = 1) {
+    if (name === this.upper) return;
+    if (this.upper) this.action(`${this.upper}_upper`).fadeOut(0.2);
+    this.upper = name;
+    if (name && this.asset.clips.has(`${name}_upper`)) {
+      const a = this.action(`${name}_upper`);
+      a.reset();
+      a.timeScale = speed;
+      a.setEffectiveWeight(1);
+      a.fadeIn(0.1);
+      a.play();
+    }
+    // Swap the base gait between its full and legs-only copies
+    if (this.current) this.play(this.current, { ...this.lastOpts, fade: 0.12 });
   }
 
   update(dt: number) {

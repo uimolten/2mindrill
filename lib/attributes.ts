@@ -1,4 +1,5 @@
 import type { Attributes, Player } from '@/types/game';
+import { armGrade } from './data/qbArmGrades';
 
 /**
  * Madden-style 0-99 ratings for each player-season, from what he actually did that season.
@@ -10,7 +11,9 @@ import type { Attributes, Player } from '@/types/game';
  *
  *   QB accuracy        completion %, CPOE (2006+), interception rate
  *   QB deep accuracy   20+ yard completions per attempt, yards per attempt, interceptions
- *   QB arm             air yards per attempt (2006+), yards per attempt, 20+ yard completions
+ *   QB arm             air yards per attempt (2006+), yards per attempt, 20+ yard completions,
+ *                      blended with a scouting grade (lib/data/qbArmGrades.ts), since how deep
+ *                      a QB threw is as much the scheme as the arm
  *   QB mobility        rushing yards per game, sack rate (lower is better)
  *   RB elusiveness     yards per carry, 10+ yard runs per carry
  *   RB power           body weight, yards per carry, fumbles
@@ -138,9 +141,12 @@ export function attributesOf(p: Player, norms?: Norms): Attributes {
     const rushing = r(z('rush'), 66, 9);
     out.accuracy = r(blend([[z('cmp'), 0.55], [z('cpoe'), 0.3], [z('int'), -0.15]]), 77, 8);
     out.deepAccuracy = r(blend([[z('big'), 0.45], [z('ypa'), 0.35], [z('int'), -0.2]]), 75, 9);
-    out.arm = r(blend([[z('adot'), 0.45], [z('ypa'), 0.3], [z('big'), 0.25]]), 80, 7);
+    const statArm = r(blend([[z('adot'), 0.45], [z('ypa'), 0.3], [z('big'), 0.25]]), 80, 7);
+    const grade = armGrade(p.name, p.year);
+    out.arm = grade === null ? statArm : Math.round(grade * 0.65 + statArm * 0.35);
     out.mobility = r(blend([[z('rush'), 0.65], [z('sack'), -0.35]]), 68, 10);
-    out.speed = withForty(rushing);
+    // A QB's 40 is often a pro-day time years earlier: how much he actually ran that season counts as much
+    out.speed = withForty(rushing, 0.5);
     out.catching = 30;
     out.elusiveness = Math.round((out.mobility + out.speed) / 2);
     out.power = 55;

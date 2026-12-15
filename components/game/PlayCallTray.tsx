@@ -136,26 +136,27 @@ export function PlayCallTray({ draftState, gameState, disabled, onCall, selected
                   whileHover={disabled ? undefined : { y: -5 }}
                   whileTap={disabled ? undefined : { scale: 0.97 }}
                   transition={{ type: 'spring', stiffness: 420, damping: 30, delay: disabled ? 0 : i * 0.025 }}
-                  className={`plate relative flex flex-col bg-stands-700 p-2 text-left transition-shadow disabled:cursor-not-allowed ${ring}`}
+                  className={`plate relative flex items-stretch gap-2 bg-stands-700 p-1.5 text-left transition-shadow disabled:cursor-not-allowed ${ring}`}
                   aria-pressed={isSelected}
                   aria-label={`${p.name}. ${p.summary} ${p.type === 'RUN' ? 'Hand off to' : 'First read'} ${m.who.name}, ${m.text}.${sim ? ` ${Math.round(sim.wp * 100)}% win probability.` : ''}${oc ? ' Coordinator pick.' : ''} Hotkey ${p.hotkey}`}
                   title={p.summary}
                 >
-                  <div className="relative aspect-[120/76] w-full overflow-hidden">
+                  <div className="relative aspect-[120/76] w-[46%] shrink-0 self-center overflow-hidden">
                     <PlayArt play={p} active={active} />
                     <span className="absolute left-1 top-1 grid h-5 w-5 place-items-center bg-stands-900/85 font-cond text-xs font-black text-fd">{p.hotkey}</span>
                     {g === 'hail' && lastPlay && (
                       <span className="absolute right-1 top-1 bg-def px-1.5 py-0.5 font-cond text-[11px] font-black text-white">Last play</span>
                     )}
                     {(oc || modelPick) && (
-                      <span className={`absolute bottom-1 right-1 px-1.5 py-0.5 font-cond text-[11px] font-black ${oc ? 'bg-fd text-stands-900' : 'bg-stands-900/85 text-fd'}`}>
+                      <span className={`absolute bottom-0.5 right-0.5 px-1 py-0.5 font-cond text-[10px] font-black ${oc ? 'bg-fd text-stands-900' : 'bg-stands-900/85 text-fd'}`}>
                         {oc ? 'OC call' : 'Model pick'}
                       </span>
                     )}
                   </div>
-                  <span className="type-button mt-1.5 truncate text-lg leading-tight text-chalk">{p.name}</span>
+                  <div className="flex min-w-0 flex-1 flex-col justify-center">
+                  <span className="type-button truncate text-base leading-tight text-chalk">{p.name}</span>
                   <span className="truncate font-cond text-xs font-semibold text-chalk-dim">{m.who.name}</span>
-                  <div className="mt-0.5 flex items-center justify-between gap-1 font-cond text-xs">
+                  <div className="mt-0.5 flex flex-wrap items-center justify-between gap-x-1 font-cond text-xs">
                     <span className="truncate font-bold text-fd">{m.text}</span>
                     {sim ? (
                       <span className="shrink-0 font-semibold text-chalk" title={`Win probability if you call this, from ${sim.n.toLocaleString()} simulated drives (±${(sim.se * 196).toFixed(1)} pts at 95%)`}>
@@ -164,6 +165,7 @@ export function PlayCallTray({ draftState, gameState, disabled, onCall, selected
                     ) : (
                       <span className="h-3 w-8 shrink-0 animate-pulse bg-white/10" aria-hidden />
                     )}
+                  </div>
                   </div>
                 </motion.button>
               );

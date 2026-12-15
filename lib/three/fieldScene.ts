@@ -4,10 +4,10 @@ import type { Defense, DraftState, Player, PlayOutcome } from '@/types/game';
 import { DEFENSE, OFFENSE, formation } from '@/lib/playAnimation';
 import type { Actor as SimActor, ActorId, LiveEvent, LivePlay } from '@/lib/live/livePlay';
 import { WINDUP } from '@/lib/live/livePlay';
-import { ballAt } from '@/lib/live/throw';
+import { BULLET_HOLD, ballAt } from '@/lib/live/throw';
 import type { Pt } from '@/lib/live/throw';
 import { PlayerLook, PlayerModel, Pose } from './player';
-import { ClipName, GltfPlayer, THROW_RELEASE, loadPlayerAsset } from './gltfPlayer';
+import { ClipName, GltfPlayer, THROW_RELEASE, UpperClip, isOneShot, loadPlayerAsset } from './gltfPlayer';
 import * as P from './poses';
 import { Stadium, W } from './stadium';
 import { HOUSE_UNIFORM, roadUniform, uniformFor } from './uniforms';
@@ -36,6 +36,12 @@ interface Actor {
   pose: Pose;
   seed: number;
   tag?: THREE.Sprite;
+  /** The looping clip on screen, and a newer one asked for (it has to hold a beat before it shows). */
+  shownClip: ClipName | null;
+  wantClip: ClipName | null;
+  wantSince: number;
+  /** Stride rate, eased so the legs don't jitter with every tick's speed. */
+  rate: number;
 }
 
 /** What the live play tells the page. */
@@ -112,6 +118,9 @@ export class FieldScene {
   private readonly keys = new Set<string>();
   private aim: Pt | null = null;
   private throwClick = false;
+  private throwBullet = false;
+  /** Scene time the throw button went down: hold it for a bullet, tap it for a lob. */
+  private pressAt: number | null = null;
   private snapPress = false;
   private readonly raycaster = new THREE.Raycaster();
   private readonly ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -120,6 +129,8 @@ export class FieldScene {
   private readonly reticle = new THREE.Group();
   private readonly reticleRing: THREE.Mesh;
   private readonly reticleBeam: THREE.Mesh;
+  /** Closes in on the reticle while the button is held; when it lands, the throw is a bullet. */
+  private readonly chargeRing: THREE.Mesh;
   private readonly arc: THREE.Line;
   private readonly landing: THREE.Mesh;
   private readonly runnerRing: THREE.Mesh;
@@ -198,7 +209,9 @@ export class FieldScene {
       new THREE.MeshBasicMaterial({ color: FD, transparent: true, opacity: 0.45, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }),
     );
     this.reticleBeam.position.y = 2.5;
-    this.reticle.add(this.reticleRing, dot, this.reticleBeam);
+    this.chargeRing = flat(1.2, 1.34, CHALK, 0.9);
+    this.chargeRing.visible = false;
+    this.reticle.add(this.reticleRing, dot, this.reticleBeam, this.chargeRing);
     this.reticle.position.y = 0.04;
     this.reticle.visible = false;
     s.add(this.reticle);
@@ -367,7 +380,18 @@ export class FieldScene {
     if (e.button !== 0 || !this.controls || !this.live) return;
     this.aim = this.fieldPoint(e);
     if (this.live.phase === 'pre' || this.pending?.live) this.snapPress = true;
-    else if (this.live.canThrow()) this.throwClick = true;
+    else if (this.live.canThrow()) this.pressAt = this.time;
+  };
+
+  /** Letting go throws: a quick tap is a lob, a hold of BULLET_HOLD seconds a bullet. */
+  private readonly onPointerUp = (e: PointerEvent) => {
+    if (this.pressAt === null) return;
+    const held = this.time - this.pressAt;
+    this.pressAt = null;
+    if (!this.controls || !this.live?.canThrow()) return;
+    if (e.type === 'pointerup' && this.renderer.domElement.contains(e.target as Node)) this.aim = this.fieldPoint(e);
+    this.throwClick = true;
+    this.throwBullet = held >= BULLET_HOLD;
   };
 
   private readonly onPointerLeave = (e: PointerEvent) => {
@@ -383,6 +407,7 @@ export class FieldScene {
     c.addEventListener('pointermove', this.onPointerMove);
     c.addEventListener('pointerdown', this.onPointerDown);
     c.addEventListener('pointerleave', this.onPointerLeave);
+    window.addEventListener('pointerup', this.onPointerUp);
   }
 
   private unlisten() {
@@ -393,6 +418,7 @@ export class FieldScene {
     c.removeEventListener('pointermove', this.onPointerMove);
     c.removeEventListener('pointerdown', this.onPointerDown);
     c.removeEventListener('pointerleave', this.onPointerLeave);
+    window.removeEventListener('pointerup', this.onPointerUp);
   }
 
   /** Where on the turf the pointer is, in field yards. */
@@ -480,7 +506,7 @@ export class FieldScene {
         seed: seed++ * 7919,
       };
       const model = new PlayerModel(look);
-      const actor: Actor = { id, role, offense, model, gltf: null, look, pos: new THREE.Vector2(), yaw: offense ? Math.PI : 0, phase: seed, pose: P.STAND, seed };
+      const actor: Actor = { id, role, offense, model, gltf: null, look, pos: new THREE.Vector2(), yaw: offense ? Math.PI : 0, phase: seed, pose: P.STAND, seed, shownClip: null, wantClip: null, wantSince: 0, rate: 0 };
       if (player) {
         const tex = nameTagTexture(player.name.split(' ').slice(-1)[0], player.jerseyNumber);
         const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true, toneMapped: false }));
@@ -591,7 +617,11 @@ export class FieldScene {
     const f = formation(this.los);
     this.actors.forEach((a) => {
       const sim = this.live?.actors.get(a.id);
-      if (sim && this.live!.phase !== 'pre') a.pos.set(sim.x, sim.y);
+      if (sim && this.live!.phase !== 'pre') {
+        // Between the sim's 60 Hz ticks, so motion stays smooth at any frame rate
+        const d = this.live!.drawPos(sim);
+        a.pos.set(d.x, d.y);
+      }
       else {
         // Pre-snap: slide into the called alignment (the defense shows its look)
         const to = sim ?? f[a.id];
@@ -622,8 +652,9 @@ export class FieldScene {
     if (!this.pending?.live) this.snapPress = false;
     const aim = this.aim ? live.clampAim(this.aim) : null;
     live.aimFacing = aim;
-    const input = this.controls ? { move: this.moveInput(), aim, throw: this.throwClick && Boolean(aim) } : {};
+    const input = this.controls ? { move: this.moveInput(), aim, throw: this.throwClick && Boolean(aim), bullet: this.throwBullet } : {};
     this.throwClick = false;
+    this.throwBullet = false;
     live.step(dt, input);
     for (const e of live.drainEvents()) {
       if (e.type === 'throw') this.stadium.setExcitement(0.6);
@@ -655,6 +686,8 @@ export class FieldScene {
     let oneShotSpeed: number | undefined;
     let fall = 0;
     let crouch = 0;
+    let upper: UpperClip | null = null;
+    let upperSpeed = 1;
     let wantYaw = a.offense ? Math.PI : 0;
 
     if (pre) {
@@ -704,10 +737,23 @@ export class FieldScene {
           clip = 'throw';
           oneShotSpeed = THROW_RELEASE / WINDUP;
           pose = P.overlay(P.STAND, P.throwPose(Math.min(1, since / (WINDUP * 1.6))), 1);
+          if (speed > 1.5) {
+            // Throwing on the move: the arm throws, the legs keep running
+            upper = 'throw';
+            upperSpeed = oneShotSpeed;
+            clip = this.gaitFor(a, k);
+            rate = gaitRate;
+          }
           break;
         case 'catch':
           clip = 'catch';
           pose = P.overlay(P.runPose(a.phase, k), P.CATCH_REACH, 1);
+          if (speed > 2) {
+            // Hands up for the ball without the legs freezing mid-stride
+            upper = 'catch';
+            clip = sim.carry ? 'run_carry' : this.gaitFor(a, k);
+            rate = gaitRate;
+          }
           break;
         case 'dive':
           clip = 'dive';
@@ -731,11 +777,11 @@ export class FieldScene {
           rate = 9 / (Math.PI * 2);
           break;
         default:
-          clip = k < 0.3 ? 'jog' : 'run';
+          clip = this.gaitFor(a, k);
           pose = P.runPose(a.phase, k);
           rate = gaitRate;
       }
-      if (sim.carry && (clip === 'run' || clip === 'jog')) {
+      if (sim.carry && !upper && (clip === 'run' || clip === 'jog')) {
         clip = 'run_carry';
         pose = P.overlay(pose, P.CARRY_TUCK, 1);
       }
@@ -744,7 +790,22 @@ export class FieldScene {
 
     a.yaw = angleLerp(a.yaw, wantYaw, damp(pre ? 12 : 18, dt));
     if (a.gltf) {
+      // A looping clip has to be wanted for a beat before it shows: the sim's action can flick
+      // between run, idle and backpedal from one tick to the next, and every switch is a crossfade
+      if (!isOneShot(clip) && a.shownClip && !isOneShot(a.shownClip) && clip !== a.shownClip) {
+        if (a.wantClip !== clip) {
+          a.wantClip = clip;
+          a.wantSince = this.time;
+        }
+        if (this.time - a.wantSince < 0.12) clip = a.shownClip;
+      } else a.wantClip = null;
+      a.shownClip = clip;
+      if (rate !== undefined) {
+        a.rate += (rate - a.rate) * damp(10, dt);
+        rate = a.rate;
+      }
       // Clips carry the whole motion, falls included
+      a.gltf.playUpper(upper, upperSpeed);
       a.gltf.play(clip, { cyclesPerSecond: rate, speed: oneShotSpeed });
       a.gltf.update(dt);
     } else {
@@ -762,6 +823,12 @@ export class FieldScene {
       a.tag.visible = mat.opacity > 0.02;
       a.tag.position.copy(W(a.pos.x, a.pos.y, a.model.scale * 2.1 + 0.3));
     }
+  }
+
+  /** Jog or run, with a margin either way so a player near the line doesn't flicker between them. */
+  private gaitFor(a: Actor, k: number): ClipName {
+    const was = a.shownClip === 'run' || a.shownClip === 'run_carry' ? 'run' : 'jog';
+    return was === 'run' ? (k < 0.22 ? 'jog' : 'run') : k > 0.38 ? 'run' : 'jog';
   }
 
   private readonly tmp = new THREE.Vector3();
@@ -791,7 +858,8 @@ export class FieldScene {
         return;
       }
     }
-    const p = W(s.x, s.y, Math.max(0.11, s.z));
+    const at = live.drawBall();
+    const p = W(at.x, at.y, Math.max(0.11, at.z));
     if (s.mode === 'snap' && s.z < 0.5) p.y = Math.max(p.y, 0.2);
     const v = this.tmp.copy(p).sub(this.ballPrev);
     if (v.lengthSq() > 1e-6 && s.mode !== 'dead') {
@@ -808,11 +876,17 @@ export class FieldScene {
   private updateOverlays(dt: number) {
     const live = this.resetAt === null ? this.live : null;
     const aiming = Boolean(live && this.controls && live.canThrow() && this.aim);
+    if (!live || !live.canThrow()) this.pressAt = null;
     this.reticle.visible = aiming;
     this.arc.visible = aiming;
     if (aiming && live && this.aim) {
-      const plan = live.previewThrow(this.aim);
-      const color = plan.short ? PYLON : FD;
+      // Holding the button: a ring closes in on the reticle, and once it lands the throw is a bullet
+      const charge = this.pressAt === null ? 0 : Math.min(1, (this.time - this.pressAt) / BULLET_HOLD);
+      const bullet = charge >= 1;
+      this.chargeRing.visible = this.pressAt !== null && !bullet;
+      this.chargeRing.scale.setScalar(2.4 - 1.4 * charge);
+      const plan = live.previewThrow(this.aim, bullet ? 'bullet' : 'lob');
+      const color = plan.short ? PYLON : bullet ? CHALK : FD;
       this.reticle.position.set(plan.to.y, 0.04, -plan.to.x);
       const pulse = 1 + Math.sin(this.time * 7) * 0.06;
       this.reticle.scale.setScalar(pulse);

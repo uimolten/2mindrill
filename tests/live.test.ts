@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { LivePlay, LiveInput, SIDELINE } from '@/lib/live/livePlay';
-import { maxThrow, planThrow, ballAt, scatter } from '@/lib/live/throw';
+import { maxThrow, planThrow, ballAt, scatter, rangeOf } from '@/lib/live/throw';
 import { chooseDefense } from '@/lib/live/defenseCall';
 import { PLAY_IDS, PlayId, playById } from '@/lib/playbook';
 import { HISTORICAL_DEFENSES } from '@/lib/data/historicalData';
@@ -122,6 +122,49 @@ describe('live play', () => {
     expect(p.canThrow()).toBe(true);
     p.step(1 / 60, { aim: { x: p.qb.x + 10, y: 0 }, throw: true });
     expect(p.canThrow()).toBe(false);
+  });
+
+  it('makes the receiver work for a ball thrown off his line instead of running under anything', () => {
+    // The same throw, on his line and then well wide of it
+    const lead = (offY: number): Bot => (p) => {
+      if (!p.canThrow() || p.time < 1.3) return {};
+      const r = p.actors.get('wr1')!;
+      if (!r.route || r.routeIdx < r.route.length - 1) return {};
+      return { aim: { x: r.x + 14, y: r.y + offY }, throw: true };
+    };
+    const caught = (offY: number) => seeds(80).filter((s) => run('four_verts', s, lead(offY)).o.kind === 'catch').length;
+    const onLine = caught(0);
+    expect(onLine).toBeGreaterThan(15);
+    expect(caught(9)).toBeLessThan(onLine / 2);
+  });
+
+  it('picks off a good share of throws that land among defenders with no receiver there', () => {
+    // Straight at the deep middle safety's spot with nobody running there
+    const results = seeds(120).map((s) => run('quick_outs', s, (p) => (p.canThrow() && p.time > 1.2 ? { aim: { x: p.los + 17, y: 0 }, throw: true } : {})).o);
+    const thrown = results.filter((o) => o.kind !== 'sack');
+    expect(thrown.filter((o) => o.kind === 'catch').length).toBeLessThan(thrown.length * 0.15);
+  });
+
+  it('throws a bullet flatter and sooner than a lob, but not as far', () => {
+    const lob = planThrow({ x: 20, y: 0 }, { x: 40, y: 5 }, 85, 'lob');
+    const bullet = planThrow({ x: 20, y: 0 }, { x: 40, y: 5 }, 85, 'bullet');
+    expect(bullet.T).toBeLessThan(lob.T * 0.8);
+    expect(Math.max(...[0.25, 0.5, 0.75].map((k) => ballAt(bullet, bullet.T * k).z))).toBeLessThan(Math.max(...[0.25, 0.5, 0.75].map((k) => ballAt(lob, lob.T * k).z)));
+    expect(rangeOf(85, 'bullet')).toBeLessThan(rangeOf(85, 'lob'));
+    const p = new LivePlay({ draft: draft(), play: playById('slants'), state: live(), seed: 2 });
+    p.snap();
+    for (let i = 0; i < 70; i++) p.step(1 / 60, {});
+    p.step(1 / 60, { aim: { x: p.qb.x + 12, y: 0 }, throw: true, bullet: true });
+    for (let i = 0; i < 30 && p.ball.mode !== 'air'; i++) p.step(1 / 60, {});
+    expect(p.ball.plan?.kind).toBe('bullet');
+  });
+
+  it('runs a fast player faster than a slow one, and a strong arm farther', () => {
+    const fast = new LivePlay({ draft: withQb({ speed: 90 }), play: playById('slants'), state: live(), seed: 1 });
+    const slow = new LivePlay({ draft: withQb({ speed: 58 }), play: playById('slants'), state: live(), seed: 1 });
+    expect(fast.qb.top - slow.qb.top).toBeGreaterThan(2);
+    expect(fast.qb.accel).toBeGreaterThan(slow.qb.accel);
+    expect(maxThrow(94) - maxThrow(80)).toBeGreaterThan(12);
   });
 
   it('caps how far the aim can go by arm strength', () => {
