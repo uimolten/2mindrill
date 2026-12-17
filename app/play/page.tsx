@@ -45,6 +45,25 @@ function PlayInner() {
       .catch((err) => console.error('fixture failed', err));
   }, [fixture]);
 
+  // Daily drill: everyone gets the same five players and defense today, so there's no draft
+  const [dailyError, setDailyError] = useState(false);
+  useEffect(() => {
+    if (!seed) return;
+    let stale = false;
+    fetch(`/api/draft-pool?seed=${seed}&lineup=1`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (stale) return;
+        if (!d.success) throw new Error(d.error ?? 'No lineup');
+        const l = d.lineup;
+        setDraftState({ ...l, defense: d.defense, isComplete: Boolean(l.qb && l.rb && l.wr1 && l.wr2 && l.te && d.defense) });
+      })
+      .catch(() => !stale && setDailyError(true));
+    return () => {
+      stale = true;
+    };
+  }, [seed]);
+
   const startGame = () => {
     if (!draftState.isComplete) return;
     setGameState({ ...initializeGameState(), gameStatus: 'IN_PROGRESS' });
@@ -58,7 +77,8 @@ function PlayInner() {
     setPhase('intro');
   };
   const reset = () => {
-    setDraftState(EMPTY_DRAFT);
+    // The daily lineup is fixed: back to it, not to an empty draft
+    if (!seed) setDraftState(EMPTY_DRAFT);
     setGameState(initializeGameState());
     setPhase('draft');
   };
@@ -73,6 +93,15 @@ function PlayInner() {
             <span className="hidden font-cond text-sm font-semibold text-chalk-dim sm:inline">
               {phase === 'draft' ? 'Draft' : 'The drive'}
             </span>
+            {phase === 'game' && (
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new Event('drill:tutorial'))}
+                className="font-cond text-sm font-bold text-chalk-dim hover:text-chalk"
+              >
+                Tutorial
+              </button>
+            )}
             <MuteButton />
           </div>
         </div>
@@ -80,7 +109,7 @@ function PlayInner() {
 
       <main className="flex flex-1 flex-col">
         {phase === 'draft' ? (
-          <DraftScreen draftState={draftState} onUpdateDraft={setDraftState} onStartGame={startGame} onResetDraft={reset} seed={seed} />
+          <DraftScreen draftState={draftState} onUpdateDraft={setDraftState} onStartGame={startGame} onResetDraft={reset} seed={seed} locked={Boolean(seed)} lockedError={dailyError} />
         ) : (
           <GameScreen gameState={gameState} draftState={draftState} onUpdateGameState={setGameState} onRematch={rematch} onResetGame={reset} paused={phase === 'intro'} />
         )}

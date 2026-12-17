@@ -16,7 +16,8 @@ import { ResultBanner, BannerData } from './game/ResultBanner';
 import { EndScreen } from './game/EndScreen';
 import { WinProbability } from './game/WinProbability';
 import { AskOcButton, CoordinatorPanel, CoordinatorStatus } from './game/CoordinatorPanel';
-import { crowd, thud, whistle } from '@/lib/sound';
+import { cadence, crowd, gasp, preloadStadium, setCrowdPressure, stadiumOff, stadiumOn, thud, whistle } from '@/lib/sound';
+import { TUTORIAL_EVENT, Tutorial, tutorialPending } from './game/Tutorial';
 import { useWinProbability } from '@/lib/useWinProbability';
 import { winProbability } from '@/lib/simulation';
 import { CommentaryStream, commentaryRequest, streamCommentary } from '@/lib/commentaryClient';
@@ -30,6 +31,45 @@ interface GameScreenProps {
   onResetGame: () => void;
   /** True while the matchup intro covers the field: no snaps or shortcuts yet. */
   paused?: boolean;
+}
+
+/**
+ * How loud the stands get before this snap, 0..1: late downs, the red zone and the last
+ * seconds bring the place to its feet.
+ */
+export function crowdPressure(s: GameState): number {
+  let p = 0.3;
+  if (s.down === 3) p += 0.35;
+  if (s.down === 4) p += 0.5;
+  if (s.fieldPosition >= 80) p += 0.15;
+  if (s.clockSeconds <= 30) p += 0.15;
+  return Math.min(1, p);
+}
+
+/** Shakes an element like stands rocking under stomping fans, while `amount` > 0 (px). */
+function useStadiumShake(ref: React.RefObject<HTMLElement | null>, amount: number) {
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || amount <= 0) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    let raf = 0;
+    const t0 = performance.now();
+    const ph = [Math.random() * 6, Math.random() * 6, Math.random() * 6];
+    const frame = (now: number) => {
+      const t = (now - t0) / 1000;
+      // Ease in over a second; a fast rattle riding on the beat of the stomps (~2.2 Hz)
+      const k = Math.min(1, t) * amount * (0.55 + 0.45 * Math.max(0, Math.sin(t * 2.2 * Math.PI * 2)));
+      const x = k * (Math.sin(t * 61 + ph[0]) * 0.6 + Math.sin(t * 37 + ph[1]) * 0.4);
+      const y = k * (Math.sin(t * 53 + ph[2]) * 0.7 + Math.sin(t * 29 + ph[0]) * 0.3);
+      el.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(raf);
+      el.style.transform = '';
+    };
+  }, [ref, amount]);
 }
 
 interface Called {
@@ -93,6 +133,40 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
   const isGameOver = gameState.gameStatus === 'WON' || gameState.gameStatus === 'LOST';
   // Plays can be called (and re-called) until the snap
   const canCall = !snapped && !inFlight && !isGameOver && !paused;
+
+  // First game ever: walk through the controls once the matchup intro is done
+  const [tutorial, setTutorial] = useState(false);
+  useEffect(() => {
+    if (!paused && tutorialPending()) setTutorial(true);
+  }, [paused]);
+  useEffect(() => {
+    const open = () => setTutorial(true);
+    window.addEventListener(TUTORIAL_EVENT, open);
+    return () => window.removeEventListener(TUTORIAL_EVENT, open);
+  }, []);
+
+  // The stadium: a crowd under the whole drive that rises before big snaps
+  useEffect(() => {
+    preloadStadium();
+    stadiumOn();
+    return () => stadiumOff();
+  }, []);
+  const presnap = Boolean(called) && !snapped && !inFlight && !paused && !isGameOver;
+  const pressure = crowdPressure(gameState);
+  useEffect(() => {
+    if (isGameOver) setCrowdPressure(0.15, 3);
+    else if (presnap) setCrowdPressure(pressure, 2.5);
+    else if (snapped && !inFlight) setCrowdPressure(0.45, 0.6);
+    else setCrowdPressure(0.2, 2);
+  }, [presnap, pressure, snapped, inFlight, isGameOver]);
+  // The QB gets the offense set with a call of his own a beat after they line up
+  useEffect(() => {
+    if (!presnap || tutorial) return;
+    const t = setTimeout(() => cadence(1, 0, 0.6), 1300);
+    return () => clearTimeout(t);
+  }, [presnap, called?.seed, tutorial]);
+  // Big downs: the stands rock until the snap
+  useStadiumShake(fieldRef, presnap && !tutorial ? Math.max(0, pressure - 0.45) * 8 : 0);
   const busy = !canCall;
   // Each coordinator request gets an id; any newer request, snap, dismissal or reset invalidates older ones
   const ocRequest = useRef(0);
@@ -130,13 +204,16 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
 
   const handleSnap = useCallback(() => {
     setSnapped(true);
-    thud(70, 0.5); // "Hut!"
+    cadence(1, 0, 1.1); // "Hut!"
     clearOc();
   }, [clearOc]);
 
   const handleEvent = useCallback((e: LiveEvent) => {
     switch (e.type) {
       case 'sack':
+        thud(48, 0.7);
+        crowd(0.35, 1);
+        break;
       case 'hit':
         thud(48, 0.7);
         break;
@@ -162,6 +239,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
         break;
       case 'interception':
         thud(40, 0.8);
+        gasp(0.7);
         break;
     }
   }, []);
@@ -420,6 +498,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
             </motion.div>
           )}
         </AnimatePresence>
+        <AnimatePresence>{tutorial && <Tutorial onClose={() => setTutorial(false)} />}</AnimatePresence>
         <AnimatePresence>{banner && <ResultBanner key={inFlight?.logId ?? banner.kind} data={banner} />}</AnimatePresence>
       </div>
 

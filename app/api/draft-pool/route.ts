@@ -48,6 +48,18 @@ export async function GET(request: NextRequest) {
 
     const allPlayers = loadAllPlayers();
 
+    // Daily drill: one fixed lineup for the day, the same for everyone (no draft)
+    if (seed && searchParams.get('lineup') === '1') {
+      const pick = (positions: Position[], salt: string, not?: Player | null): Player | null => {
+        const pool = allPlayers.filter((p) => positions.includes(p.position) && p.id !== not?.id);
+        return sample(pool, 1, mulberry32(hashString(`${seed}:lineup:${salt}`)))[0] ?? null;
+      };
+      const wr1 = pick(['WR1', 'WR2'], 'wr1');
+      const lineup = { qb: pick(['QB'], 'qb'), rb: pick(['RB'], 'rb'), wr1, wr2: pick(['WR1', 'WR2'], 'wr2', wr1), te: pick(['TE'], 'te') };
+      const defense = HISTORICAL_DEFENSES[Math.floor(defenseRng() * HISTORICAL_DEFENSES.length)];
+      return NextResponse.json({ success: true, lineup, defense });
+    }
+
     let availablePlayers = allPlayers;
     if (requestedPosition) {
       availablePlayers =

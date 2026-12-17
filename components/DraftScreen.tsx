@@ -14,6 +14,9 @@ interface DraftScreenProps {
   onStartGame: () => void;
   onResetDraft: () => void;
   seed?: string;
+  /** Daily drill: the lineup is set for everyone, so nothing can be drafted or swapped. */
+  locked?: boolean;
+  lockedError?: boolean;
 }
 
 type SlotDef = { key: DraftSlotKey; position: Position; label: string; full: string; x: string; y: string };
@@ -98,7 +101,7 @@ function EmptySlot({ slot, onClick }: { slot: SlotDef; onClick: () => void }) {
   );
 }
 
-export const DraftScreen: React.FC<DraftScreenProps> = ({ draftState, onUpdateDraft, onStartGame, onResetDraft, seed }) => {
+export const DraftScreen: React.FC<DraftScreenProps> = ({ draftState, onUpdateDraft, onStartGame, onResetDraft, seed, locked = false, lockedError = false }) => {
   const [activeSlot, setActiveSlot] = useState<SlotDef | null>(null);
   // Candidates are remembered per slot so closing a pack doesn't reroll it
   const [slotCandidates, setSlotCandidates] = useState<Partial<Record<DraftSlotKey, Player[]>>>({});
@@ -110,7 +113,7 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({ draftState, onUpdateDr
 
   // Pick the opponent on first load
   // Applied to the *current* draft, so a pick made while this loads isn't lost
-  const needsOpponent = !draftState.defense;
+  const needsOpponent = !draftState.defense && !locked;
   const [opponentAttempt, setOpponentAttempt] = useState(0);
   useEffect(() => {
     if (!needsOpponent) return;
@@ -174,8 +177,14 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({ draftState, onUpdateDr
       <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 md:px-8">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h1 className="type-display slant text-5xl text-chalk md:text-6xl">Build your offense</h1>
-            <p className="mt-1 font-cond text-lg text-chalk-dim">Open a pack for each position and keep one of three players.</p>
+            <h1 className="type-display slant text-5xl text-chalk md:text-6xl">{locked ? 'Today’s lineup' : 'Build your offense'}</h1>
+            <p className="mt-1 font-cond text-lg text-chalk-dim">
+              {locked
+                ? lockedError
+                  ? 'Couldn’t load today’s lineup. Check your connection and reload.'
+                  : 'Everyone plays today’s drill with the same five players against the same defense.'
+                : 'Open a pack for each position and keep one of three players.'}
+            </p>
           </div>
           <div className="flex items-center gap-2 font-cond text-sm font-bold">
             {SLOTS.map((s) => (
@@ -210,11 +219,13 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({ draftState, onUpdateDr
                   <div className="md:hidden type-label mb-1 text-center text-chalk">{slot.label}</div>
                   {p ? (
                     <div className="group relative">
-                      <PlayerCard player={p} size="sm" slotLabel={slot.label} layoutId={`card-${p.id}`} action="Swap" onClick={() => setActiveSlot(slot)} />
-                      <span className="type-label pointer-events-none absolute -bottom-6 left-1/2 hidden -translate-x-1/2 whitespace-nowrap text-chalk opacity-0 transition-opacity group-hover:opacity-100 md:block">
+                      <PlayerCard player={p} size="sm" slotLabel={slot.label} layoutId={`card-${p.id}`} action="Swap" onClick={locked ? undefined : () => setActiveSlot(slot)} />
+                      {!locked && <span className="type-label pointer-events-none absolute -bottom-6 left-1/2 hidden -translate-x-1/2 whitespace-nowrap text-chalk opacity-0 transition-opacity group-hover:opacity-100 md:block">
                         <RefreshCw className="mr-1 inline h-3 w-3" />Swap
-                      </span>
+                      </span>}
                     </div>
+                  ) : locked ? (
+                    <div className="h-[188px] w-[132px] animate-pulse border-2 border-chalk/20 bg-stands-900/50" aria-label={`Loading ${slot.full}`} />
                   ) : (
                     <EmptySlot slot={slot} onClick={() => setActiveSlot(slot)} />
                   )}
@@ -240,9 +251,9 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({ draftState, onUpdateDr
             </div>
           </div>
           <div className="flex w-full items-center gap-3 md:w-auto">
-            <button onClick={() => { setSlotCandidates({}); onResetDraft(); }} className="plate-sm px-4 py-3 font-cond font-bold text-chalk-dim hover:bg-stands-700 hover:text-chalk">
+            {!locked && <button onClick={() => { setSlotCandidates({}); onResetDraft(); }} className="plate-sm px-4 py-3 font-cond font-bold text-chalk-dim hover:bg-stands-700 hover:text-chalk">
               Start over
-            </button>
+            </button>}
             <motion.button
               onClick={onStartGame}
               disabled={!draftState.isComplete}
@@ -252,7 +263,7 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({ draftState, onUpdateDr
               transition={{ boxShadow: { duration: 1.4, repeat: Infinity } }}
               className="plate type-button relative flex-1 overflow-hidden bg-pylon px-10 py-4 text-3xl text-stands-900 disabled:cursor-not-allowed disabled:bg-stands-700 disabled:text-chalk-dim md:flex-none"
             >
-              {draftState.isComplete ? 'Kick off' : `Sign ${5 - filled} more`}
+              {draftState.isComplete ? 'Kick off' : locked ? 'Loading…' : `Sign ${5 - filled} more`}
               {draftState.isComplete && <span className="absolute inset-y-0 left-0 w-1/3 animate-shine bg-gradient-to-r from-transparent via-white/50 to-transparent" />}
             </motion.button>
           </div>

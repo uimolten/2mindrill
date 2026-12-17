@@ -19,7 +19,7 @@ const FAN: Player[] = [
 
 const MENU = [
   { id: 'play', label: 'Play now', sub: 'Draft a squad and take the field', href: '/play' },
-  { id: 'daily', label: 'Daily drill', sub: 'Same defense and draft pool for everyone today', href: '/play?mode=daily' },
+  { id: 'daily', label: 'Daily drill', sub: 'Same five players and defense for everyone today', href: '/play?mode=daily' },
   { id: 'how', label: 'How it plays', sub: 'The math behind every snap', href: null },
 ] as const;
 
