@@ -43,6 +43,17 @@ function separation(r: Actor): number {
   return clamp((r.r.ovr - 80) / 15, 0, 1.3);
 }
 
+/**
+ * Chance a receiver who gets level with a deep defender runs right past him for good.
+ * Rare for most receivers; the 90s do it sometimes and the 95+ more often, and a step of
+ * speed on the defender helps.
+ */
+export function burnChance(r: Actor, d: Actor): number {
+  const ovr = r.r.ovr;
+  const base = ovr >= 95 ? 0.3 : ovr >= 90 ? 0.17 : ovr >= 85 ? 0.07 : 0.025;
+  return clamp(base + (r.top - d.top) * 0.06, 0.01, 0.45);
+}
+
 export const SIDELINE = 26.67;
 const END_LINE = 110;
 /** How far (yards) a receiver's path can pass from the aim point and still be the man the QB threw to. */
@@ -95,6 +106,10 @@ export interface Actor {
   upAt: number;
   /** Man coverage: perceived velocity of the man he's covering (reacts with a lag). */
   pv: Pt;
+  /** Deep coverage: the receiver he turned and ran with once he got level (sticky). */
+  carrying: ActorId | null;
+  /** The receiver who beat him deep: he can't run that man down, and can't play his ball. */
+  burnedBy: ActorId | null;
   /** Ball in the air: where this player is going to make a play on it. */
   ballSpot: Pt | null;
   /**
@@ -227,6 +242,8 @@ export class LivePlay {
   private stareFor = 0;
   /** Who each free blocker goes after this tick (nearest pairs first, so two don't pick the same man). */
   private blockPlan: Map<ActorId, Actor> | null = null;
+  /** Deep defender / receiver pairs already rolled for a burn. */
+  private readonly burnRolled = new Set<string>();
 
   constructor(opts: LivePlayOptions) {
     const { draft, play, state, seed } = opts;
@@ -276,6 +293,8 @@ export class LivePlay {
         down: false,
         upAt: Infinity,
         pv: { x: 0, y: 0 },
+        carrying: null,
+        burnedBy: null,
         ballSpot: null,
         trackAt: 0,
         adjust: 0,
@@ -512,6 +531,10 @@ export class LivePlay {
     const user = this.controlled() === a && Boolean(input.move && len(input.move.x, input.move.y) > 0.1);
     let top = a.top * (a.carry ? (a.pos === 'RB' ? 0.97 : 0.92) : 1) * (this.time < a.slowUntil ? 0.6 : 1);
     if (a.action === 'backpedal' || a.action === 'pass_set') top *= 0.78;
+    // Beaten deep: he can't run the man down while the ball is his to catch
+    if (a.burnedBy && (this.ball.mode === 'held' ? this.ball.holder === 'qb' : this.ball.mode === 'air')) {
+      top = Math.min(top, this.actors.get(a.burnedBy)!.top * 0.9);
+    }
     const m = len(w.x, w.y);
     if (m > top) {
       w = { x: (w.x / m) * top, y: (w.y / m) * top };
@@ -545,7 +568,10 @@ export class LivePlay {
     const plan = this.ball.plan;
     const left = plan ? Math.max(0.05, this.ball.releasedAt + plan.T - this.time) : 0.05;
     const d = len(p.x - a.x, p.y - a.y);
-    const speed = clamp(d / left + 0.6, a.top * 0.3, a.top);
+    // A receiver under a deep ball keeps running and adjusts late; easing off to meet it
+    // would hand the trailing defender the yards he lost
+    const floor = a.offense && plan && plan.T > 1.4 && p.x > a.x + 2 ? 0.85 : 0.3;
+    const speed = clamp(d / left + 0.6, a.top * floor, a.top);
     return this.seek(a, p, speed, 0.25);
   }
 
@@ -847,7 +873,26 @@ export class LivePlay {
     return 0.18 + (100 - a.r.cover) / 260 + (a.id.charCodeAt(1) % 3) * 0.03;
   }
 
+  /**
+   * A receiver getting level with a deep defender: rolled once per pair. Beaten, the
+   * defender stays beaten (see integrate); otherwise he turns and runs with him.
+   */
+  private deepCheck(a: Actor, r: Actor) {
+    const key = `${a.id}:${r.id}`;
+    if (this.burnRolled.has(key)) return;
+    if (r.x < this.los + 12 || r.x < a.x - 1.5 || r.vx < 3) return;
+    this.burnRolled.add(key);
+    if (!a.burnedBy && this.rng() < burnChance(r, a)) {
+      a.burnedBy = r.id;
+      // He bit on the stem: a stumble out of his turn
+      a.slowUntil = this.time + 0.45;
+    }
+  }
+
   private manCover(a: Actor, m: Actor): Pt {
+    this.deepCheck(a, m);
+    // Beaten: he chases from behind and can't get back on top
+    if (a.burnedBy === m.id) return this.seek(a, { x: m.x + 1, y: m.y }, a.top, 0.3);
     // He sees the receiver's moves a beat late: better cover men read them sooner
     // Coverage sticks to ordinary receivers; only the good ones (80+) start to win, and the
     // elite (90+) get real separation at the break
@@ -882,7 +927,13 @@ export class LivePlay {
     // The most dangerous receiver in his area
     let threat: Actor | null = null;
     let score = Infinity;
+    // Receivers another deep man is already running with are his, not this one's
+    const taken = new Set<ActorId>();
+    this.actors.forEach((o) => {
+      if (o !== a && o.carrying) taken.add(o.carrying);
+    });
     for (const r of this.receivers()) {
+      if (deepZone && taken.has(r.id)) continue;
       // A deep defender never lets anyone get behind him: past his spot, only the lateral distance counts
       const d = deepZone ? Math.abs(r.y - land.y) + Math.max(0, land.x - r.x) * 0.6 : len(r.x - land.x, r.y - land.y);
       const radius = deepZone ? 13 : 12;
@@ -896,6 +947,17 @@ export class LivePlay {
     // A QB who stares down one receiver pulls the zone defenders near him over to him
     const stared = this.stareFor > 0.45 && this.stareAt ? this.actors.get(this.stareAt)! : null;
     if (stared && len(stared.x - land.x, stared.y - land.y) < (deepZone ? 16 : 11)) threat = stared;
+    if (deepZone) {
+      // Once a vertical gets level with him he turns and carries that man up the field,
+      // rather than handing him off to nobody
+      const carried = a.carrying ? this.actors.get(a.carrying)! : null;
+      if (carried && carried.route && !carried.engaged) return this.manCover(a, carried);
+      if (threat && threat.x > this.los + 12 && threat.x > a.x - 3 && threat.vx > 3) {
+        a.carrying = threat.id;
+        a.pv = { x: threat.vx, y: threat.vy };
+        return this.manCover(a, threat);
+      }
+    }
     if (!threat) return this.seek(a, land, a.top * 0.85, 1.5);
     if (deepZone) {
       // Stay on top: deeper than the receiver, shaded to him
@@ -1055,6 +1117,7 @@ export class LivePlay {
       const react = this.breakTime(d);
       d.trackAt = this.ballRead + react;
       if (d.engaged || this.call.rushers.includes(d.id as DefId)) return;
+      if (d.burnedBy && d.burnedBy === this.target) return;
       const miss = this.reachMiss(d, L, arrive, react);
       // Only a defender who can really get there rallies to the ball
       if (miss >= 1.6) return;

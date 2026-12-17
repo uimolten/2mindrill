@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LivePlay, LiveInput, SIDELINE } from '@/lib/live/livePlay';
+import { LivePlay, LiveInput, SIDELINE, burnChance } from '@/lib/live/livePlay';
 import { maxThrow, planThrow, ballAt, scatter, rangeOf } from '@/lib/live/throw';
 import { chooseDefense } from '@/lib/live/defenseCall';
 import { PLAY_IDS, PlayId, playById } from '@/lib/playbook';
@@ -135,7 +135,8 @@ describe('live play', () => {
     const caught = (offY: number) => seeds(80).filter((s) => run('four_verts', s, lead(offY)).o.kind === 'catch').length;
     const onLine = caught(0);
     const offLine = caught(9);
-    expect(onLine).toBeGreaterThan(15);
+    // Deep defenders carry an ordinary receiver up the field, so even on his line it's contested
+    expect(onLine).toBeGreaterThan(8);
     // Tight coverage contests the on-line throws too, so the bound is absolute: a ball well
     // wide of his line is caught well under one time in six
     expect(offLine).toBeLessThan(onLine);
@@ -287,5 +288,46 @@ describe('who goes for a thrown ball', () => {
   it('lets a ball thrown well away from everyone fall', () => {
     const t = thrown(leadBot(0, 14));
     expect(t.filter((x) => x === 'wr1').length / Math.max(1, t.length)).toBeLessThan(0.3);
+  });
+});
+
+describe('beating the deep coverage', () => {
+  const withWr = (ovr: number): DraftState => {
+    const d = draft({ defense: SEATTLE });
+    return { ...d, wr1: { ...d.wr1!, ovr }, wr2: { ...d.wr2!, ovr }, te: { ...d.te!, ovr } };
+  };
+  /** Leads WR1 properly the moment he is level with or past the deep men near him. */
+  const deepShot: Bot = (p) => {
+    const r = p.actors.get('wr1')!;
+    if (!p.canThrow() || r.x < p.los + 15 || p.time > 5) return {};
+    let level = true;
+    p.actors.forEach((d) => {
+      if (!d.offense && Math.abs(d.y - r.y) < 8 && d.x > r.x + 1) level = false;
+    });
+    if (!level) return {};
+    let aim = { x: r.x, y: r.y };
+    for (let i = 0; i < 4; i++) {
+      const T = p.previewThrow(aim, 'lob').T + WINDUP_S;
+      aim = { x: r.x + r.vx * T, y: r.y + r.vy * T };
+    }
+    return { aim, throw: true };
+  };
+  const WINDUP_S = 0.26;
+
+  it('rarely lets a receiver run clean past the deep man, more often for the elite', () => {
+    const mk = (ovr: number, top: number) => ({ r: { ovr }, top }) as unknown as Parameters<typeof burnChance>[0];
+    const safety = mk(80, 8.6);
+    expect(burnChance(mk(75, 8.6), safety)).toBeLessThan(0.05);
+    expect(burnChance(mk(92, 8.6), safety)).toBeGreaterThan(burnChance(mk(86, 8.6), safety));
+    expect(burnChance(mk(96, 8.6), safety)).toBeGreaterThan(0.25);
+    expect(burnChance(mk(96, 9.4), safety)).toBeGreaterThan(burnChance(mk(96, 8.6), safety));
+  });
+
+  it('keeps ordinary receivers covered deep, and the great ones win far more of those throws', () => {
+    const caught = (ovr: number) => seeds(120).filter((s) => run('four_verts', s, deepShot, withWr(ovr)).o.kind === 'catch').length;
+    const avg = caught(75);
+    const elite = caught(96);
+    expect(avg).toBeLessThan(120 * 0.35);
+    expect(elite).toBeGreaterThan(avg * 2);
   });
 });
