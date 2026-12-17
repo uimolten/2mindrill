@@ -18,10 +18,12 @@ export interface Pt {
 export const throwSpeed = (arm: number) => 12 + arm * 0.16;
 
 /**
- * Farthest a QB can throw it in the air, yards: arm 75 is about 56, arm 85 about 67,
- * arm 99 about 83. A weak arm can't reach the end zone on a Hail Mary from midfield.
+ * Farthest a QB can throw it in the air, yards. Arm ratings run from about 75 (the
+ * weakest starters) to 96 (Mahomes, Stafford): the weakest arm gets 45 yards, the
+ * strongest 75, and everyone else in between. A weak arm can't reach the end zone on a
+ * Hail Mary from midfield.
  */
-export const maxThrow = (arm: number) => 39 + (arm - 60) * 1.12;
+export const maxThrow = (arm: number) => Math.min(76, Math.max(38, 45 + (arm - 75) * (30 / 21)));
 
 /**
  * A lob (a tap) floats it with air under it; a bullet (hold the button, then let go) is a

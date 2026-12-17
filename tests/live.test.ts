@@ -172,6 +172,14 @@ describe('live play', () => {
     expect(maxThrow(94) - maxThrow(80)).toBeGreaterThan(12);
   });
 
+  it('throws 45 yards with the weakest arm and 75 with the strongest, never more', () => {
+    expect(maxThrow(75)).toBeCloseTo(45, 0);
+    expect(maxThrow(96)).toBeCloseTo(75, 0);
+    expect(maxThrow(99)).toBeLessThanOrEqual(76);
+    expect(maxThrow(85)).toBeGreaterThan(50);
+    expect(maxThrow(85)).toBeLessThan(65);
+  });
+
   it('caps how far the aim can go by arm strength', () => {
     const p = new LivePlay({ draft: withQb({ arm: 70 }), play: playById('four_verts'), state: live(), seed: 1 });
     p.snap();

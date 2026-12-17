@@ -77,7 +77,7 @@ export function whistle(duration = 0.35) {
 
 // ---------- recorded samples ----------
 
-type SampleName = 'crowd-bed' | 'crowd-swell' | 'crowd-cheer' | 'crowd-gasp' | 'qb-hut' | 'qb-hup';
+type SampleName = 'crowd-bed' | 'crowd-swell' | 'crowd-cheer' | 'crowd-gasp' | 'qb-hut' | 'qb-hut2' | 'qb-hike';
 const samples = new Map<SampleName, AudioBuffer>();
 const loading = new Map<SampleName, Promise<AudioBuffer | null>>();
 
@@ -101,30 +101,30 @@ function loadSample(ac: AudioContext, name: SampleName): Promise<AudioBuffer | n
 export function preloadStadium() {
   const ac = audio();
   if (!ac) return;
-  (['crowd-bed', 'crowd-swell', 'crowd-cheer', 'crowd-gasp', 'qb-hut', 'qb-hup'] as SampleName[]).forEach((n) => void loadSample(ac, n));
+  (['crowd-bed', 'crowd-swell', 'crowd-cheer', 'crowd-gasp', 'qb-hut', 'qb-hut2', 'qb-hike'] as SampleName[]).forEach((n) => void loadSample(ac, n));
 }
 
-/** A short, bright stadium echo for voices on the field. */
-let echo: ConvolverNode | null = null;
-function stadiumEcho(ac: AudioContext): ConvolverNode {
-  if (echo && echo.context === ac) return echo;
-  const len = Math.floor(ac.sampleRate * 1.4);
-  const ir = ac.createBuffer(2, len, ac.sampleRate);
-  for (let c = 0; c < 2; c++) {
-    const d = ir.getChannelData(c);
-    for (let i = 0; i < len; i++) {
-      const t = i / ac.sampleRate;
-      // Sparse early slaps off the stands, then a diffuse tail
-      const slap = t > 0.09 && t < 0.1 ? 0.5 : t > 0.21 && t < 0.22 ? 0.3 : 0;
-      d[i] = ((Math.random() * 2 - 1) * 0.35 + slap * (Math.random() * 2 - 1)) * Math.exp(-t * 4.2);
-    }
-  }
-  echo = ac.createConvolver();
-  echo.buffer = ir;
-  const wet = ac.createGain();
-  wet.gain.value = 0.35;
-  echo.connect(wet).connect(ac.destination);
-  return echo;
+/** Slapback off the stands for voices on the field: two soft, darker repeats. */
+let echo: { ac: AudioContext; input: GainNode } | null = null;
+function stadiumEcho(ac: AudioContext): AudioNode {
+  if (echo && echo.ac === ac) return echo.input;
+  const input = ac.createGain();
+  const tone = ac.createBiquadFilter();
+  tone.type = 'lowpass';
+  tone.frequency.value = 2600;
+  input.connect(tone);
+  [
+    [0.11, 0.22],
+    [0.24, 0.1],
+  ].forEach(([time, level]) => {
+    const d = ac.createDelay(1);
+    d.delayTime.value = time;
+    const g = ac.createGain();
+    g.gain.value = level;
+    tone.connect(d).connect(g).connect(ac.destination);
+  });
+  echo = { ac, input };
+  return input;
 }
 
 function playSample(ac: AudioContext, buf: AudioBuffer, opts: { gain: number; rate?: number; at?: number; fadeAfter?: number; wet?: boolean }) {
@@ -146,21 +146,19 @@ function playSample(ac: AudioContext, buf: AudioBuffer, opts: { gain: number; ra
 }
 
 /**
- * The QB's cadence: "Hut!" calls with a little variation in pitch, echoing off the
- * stands. `calls` huts, `gap` seconds apart; the first one sounds now.
+ * The QB's cadence, from a recorded voice: 'hut' (the set call), 'hut2' (the snap) or
+ * 'hike', echoing off the stands.
  */
-export function cadence(calls = 1, gap = 0.32, loud = 1) {
+export function cadence(word: 'hut' | 'hut2' | 'hike' = 'hut2', loud = 1) {
   const ac = audio();
   if (!ac) return;
-  const buf = samples.get('qb-hut') ?? samples.get('qb-hup');
+  const name = `qb-${word}` as SampleName;
+  const buf = samples.get(name);
   if (!buf) {
-    void loadSample(ac, 'qb-hut');
-    thud(70, 0.5);
+    void loadSample(ac, name);
     return;
   }
-  for (let i = 0; i < calls; i++) {
-    playSample(ac, buf, { gain: 0.9 * loud, rate: 0.93 + Math.random() * 0.08, at: ac.currentTime + i * gap, wet: true });
-  }
+  playSample(ac, buf, { gain: 0.85 * loud, rate: 0.98 + Math.random() * 0.04, wet: true });
 }
 
 /** Crowd roar for big moments: the recorded cheer, faded out after `duration` seconds. */
@@ -189,20 +187,48 @@ export function gasp(gain = 0.6) {
  * The stadium underneath the game: a looping crowd bed plus a swell layer whose volume
  * follows `pressure` (0 calm .. 1 the whole place on its feet before a big snap).
  */
-const bed: { ac: AudioContext | null; base: GainNode | null; swell: GainNode | null; srcs: AudioBufferSourceNode[]; on: boolean; pressure: number } = {
+const bed: { ac: AudioContext | null; base: GainNode | null; swell: GainNode | null; timers: ReturnType<typeof setInterval>[]; on: boolean; pressure: number } = {
   ac: null,
   base: null,
   swell: null,
-  srcs: [],
+  timers: [],
   on: false,
   pressure: 0,
 };
 
+/**
+ * Loops a crowd recording without an audible seam or a repeating pattern: overlapping
+ * pieces from random points in it, each faded in and out over `fade` seconds.
+ */
+function crowdLoop(ac: AudioContext, buf: AudioBuffer, to: GainNode) {
+  const fade = Math.min(1.5, buf.duration / 4);
+  const piece = Math.min(buf.duration - 0.05, Math.max(3 * fade, 9));
+  let next = ac.currentTime + 0.05;
+  const queue = () => {
+    // Keep a couple of seconds scheduled ahead
+    while (next < ac.currentTime + 2.5) {
+      const src = ac.createBufferSource();
+      src.buffer = buf;
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.0001, next);
+      g.gain.linearRampToValueAtTime(1, next + fade);
+      g.gain.setValueAtTime(1, next + piece - fade);
+      g.gain.linearRampToValueAtTime(0.0001, next + piece);
+      src.connect(g).connect(to);
+      src.start(next, Math.random() * (buf.duration - piece));
+      src.stop(next + piece + 0.05);
+      next += piece - fade;
+    }
+  };
+  queue();
+  return setInterval(queue, 500);
+}
+
 async function startBed() {
   const ac = audio();
-  if (!ac || (bed.ac === ac && bed.srcs.length)) return;
+  if (!ac || (bed.ac === ac && bed.timers.length)) return;
   const [b, s] = await Promise.all([loadSample(ac, 'crowd-bed'), loadSample(ac, 'crowd-swell')]);
-  if (!bed.on || !b || bed.srcs.length) return;
+  if (!bed.on || !b || bed.timers.length) return;
   bed.ac = ac;
   bed.base = ac.createGain();
   bed.base.gain.value = 0.0001;
@@ -210,16 +236,8 @@ async function startBed() {
   bed.swell = ac.createGain();
   bed.swell.gain.value = 0.0001;
   bed.swell.connect(ac.destination);
-  const loop = (buf: AudioBuffer, to: GainNode) => {
-    const src = ac.createBufferSource();
-    src.buffer = buf;
-    src.loop = true;
-    src.connect(to);
-    src.start(ac.currentTime, Math.random() * buf.duration);
-    bed.srcs.push(src);
-  };
-  loop(b, bed.base);
-  if (s) loop(s, bed.swell);
+  bed.timers.push(crowdLoop(ac, b, bed.base));
+  if (s) bed.timers.push(crowdLoop(ac, s, bed.swell));
   applyPressure(1.5);
 }
 
@@ -229,9 +247,9 @@ function applyPressure(ramp: number) {
   const p = bed.pressure;
   const t = ac.currentTime;
   bed.base.gain.cancelScheduledValues(t);
-  bed.base.gain.setTargetAtTime(0.16 + p * 0.22, t, ramp / 3);
+  bed.base.gain.setTargetAtTime(0.5 + p * 0.35, t, ramp / 3);
   bed.swell.gain.cancelScheduledValues(t);
-  bed.swell.gain.setTargetAtTime(0.0001 + Math.max(0, p - 0.15) * 0.75, t, ramp / 3);
+  bed.swell.gain.setTargetAtTime(0.0001 + Math.max(0, p - 0.25) * 0.8, t, ramp / 3);
 }
 
 export function stadiumOn() {
@@ -241,14 +259,9 @@ export function stadiumOn() {
 
 export function stadiumOff() {
   bed.on = false;
-  bed.srcs.forEach((s) => {
-    try {
-      s.stop();
-    } catch {
-      // already stopped
-    }
-  });
-  bed.srcs = [];
+  bed.timers.forEach(clearInterval);
+  bed.timers = [];
+  // Pieces already scheduled play out into disconnected gains: silent
   bed.base?.disconnect();
   bed.swell?.disconnect();
   bed.base = bed.swell = null;
@@ -258,7 +271,7 @@ export function stadiumOff() {
 /** How loud the stands are: rises before a big snap, settles during and after the play. */
 export function setCrowdPressure(p: number, ramp = 1.2) {
   bed.pressure = Math.max(0, Math.min(1, p));
-  if (bed.on && !bed.srcs.length) void startBed();
+  if (bed.on && !bed.timers.length) void startBed();
   applyPressure(ramp);
 }
 
@@ -332,7 +345,7 @@ export function setMuted(next: boolean) {
   }
   if (next && ctx) void ctx.suspend();
   // Unmuted with the stadium on: start the crowd that couldn't start while muted
-  if (!next && bed.on && !bed.srcs.length) void startBed();
+  if (!next && bed.on && !bed.timers.length) void startBed();
   listeners.forEach((l) => l());
 }
 
