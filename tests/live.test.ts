@@ -219,7 +219,7 @@ describe('coverage and the receiver rating', () => {
   };
 
   it('completes more throws to a 95 than to a 72 against the same coverage', () => {
-    const rate = (ovr: number) => seeds(80).filter((s) => run('dagger', s, throwToPrimary, withReceivers(ovr)).o.kind === 'catch').length;
+    const rate = (ovr: number) => seeds(200).filter((s) => run('dagger', s, throwToPrimary, withReceivers(ovr)).o.kind === 'catch').length;
     expect(rate(95)).toBeGreaterThan(rate(72) * 1.2);
   });
 
@@ -241,5 +241,51 @@ describe('coverage and the receiver rating', () => {
       else toRb++;
     });
     expect(toQb).toBeGreaterThan(toRb);
+  });
+});
+
+describe('who goes for a thrown ball', () => {
+  /** Throws once, at `lead` yards past where WR1 will be when the ball gets there. */
+  const leadBot = (lead: number, side = 0) => (p: LivePlay): LiveInput => {
+    if (!p.canThrow() || p.time < 1.4) return {};
+    const r = p.actors.get('wr1')!;
+    const T = planThrow({ x: p.qb.x, y: p.qb.y }, r, 80).T + 0.26;
+    const sp = Math.hypot(r.vx, r.vy) || 1;
+    return { aim: { x: r.x + r.vx * T + (r.vx / sp) * lead - (r.vy / sp) * side, y: r.y + r.vy * T + (r.vy / sp) * lead + (r.vx / sp) * side }, throw: true };
+  };
+  const targetOf = (p: LivePlay) => (p as unknown as { target: string | null }).target;
+  const thrown = (bot: Bot) =>
+    seeds(60)
+      .map((s) => {
+        const p = new LivePlay({ draft: draft({ defense: SEATTLE }), play: playById('four_verts'), state: live(), seed: s });
+        p.snap();
+        let aimed = false;
+        for (let f = 0; f < 60 * 12 && !p.outcome; f++) {
+          const inp = aimed ? {} : bot(p);
+          if (inp.throw) aimed = true;
+          p.step(1 / 60, inp);
+          if (p.ball.mode === 'air' && p.ball.plan && p.time - p.ball.releasedAt < 0.02) return targetOf(p);
+        }
+        return aimed ? targetOf(p) : undefined;
+      })
+      .filter((t) => t !== undefined);
+
+  it('sends the receiver it was thrown to after a ball led a few yards ahead of him', () => {
+    const t = thrown(leadBot(3));
+    expect(t.length).toBeGreaterThan(20);
+    expect(t.filter((x) => x === 'wr1').length / t.length).toBeGreaterThan(0.8);
+  });
+
+  it('only sends another receiver when the one it was thrown to can\u2019t get there', () => {
+    for (const lead of [0, 2, 4]) {
+      const t = thrown(leadBot(lead));
+      // A wild one (the throw sprays past his reach) can still go to whoever is nearer
+      expect(t.filter((x) => x && x !== 'wr1').length / t.length).toBeLessThan(0.05);
+    }
+  });
+
+  it('lets a ball thrown well away from everyone fall', () => {
+    const t = thrown(leadBot(0, 14));
+    expect(t.filter((x) => x === 'wr1').length / Math.max(1, t.length)).toBeLessThan(0.3);
   });
 });

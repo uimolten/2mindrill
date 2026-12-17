@@ -45,6 +45,14 @@ function separation(r: Actor): number {
 
 export const SIDELINE = 26.67;
 const END_LINE = 110;
+/** How far (yards) a receiver's path can pass from the aim point and still be the man the QB threw to. */
+export const INTENDED_RADIUS = 8;
+/** The intended receiver goes after any ball he can get within this many yards of. */
+export const ATTEMPT_RADIUS = 5;
+/** With no intended receiver in reach, the one who can get within this of a loose ball goes for it. */
+export const LOOSE_BALL_RADIUS = 3.5;
+/** A target arriving late stretches out for it: his catch reach at the ball, yards. */
+const DIVE_REACH = 2.6;
 const DT = 1 / 60;
 const MAX_PLAY = 25;
 /** Seconds after the release before the QB's arm comes through (the clip's release frame). */
@@ -166,6 +174,20 @@ export interface LivePlayOptions {
   seed: number;
 }
 
+/**
+ * A route's waypoints on the field: each [downfield, lateral] offset from the
+ * receiver's spot at the snap, held inside the sidelines and short of the end line.
+ * The simulation runs these, and the pre-snap route art draws them.
+ */
+export function resolveRoute(spot: Pt, pts: [number, number][]): Pt[] {
+  return pts.map(([dx, dy]) => ({ x: Math.min(spot.x + dx, END_LINE - 2), y: clamp(spot.y + dy, -SIDELINE + 1.2, SIDELINE - 1.2) }));
+}
+
+/** The RB's designed run path on the field (run plays). */
+export function resolveRunPath(los: number, path: [number, number][]): Pt[] {
+  return path.map(([dx, dy]) => ({ x: los + dx, y: dy }));
+}
+
 export class LivePlay {
   readonly los: number;
   readonly play: PlayDef;
@@ -261,7 +283,7 @@ export class LivePlay {
       };
       const route = (play.routes as Partial<Record<ActorId, { pts: [number, number][]; settles?: boolean }>>)[id];
       if (route) {
-        actor.route = route.pts.map(([dx, dy]) => ({ x: Math.min(p.x + dx, END_LINE - 2), y: clamp(p.y + dy, -SIDELINE + 1.2, SIDELINE - 1.2) }));
+        actor.route = resolveRoute(p, route.pts);
         actor.settles = Boolean(route.settles);
       }
       this.actors.set(id, actor);
@@ -594,7 +616,7 @@ export class LivePlay {
     }
 
     if (a.id === 'rb' && run) {
-      const path = this.play.runPath!.map(([dx, dy]) => ({ x: this.los + dx, y: dy }));
+      const path = resolveRunPath(this.los, this.play.runPath!);
       if (!this.handedOff) {
         const mesh = path[0];
         if (t > 0.45 && !this.scrambling && len(this.qb.x - a.x, this.qb.y - a.y) < 1.9) this.handoff();
@@ -724,7 +746,7 @@ export class LivePlay {
   private autoRun(a: Actor): Pt {
     let dir = { x: 1, y: 0 };
     if (a.id === 'rb' && this.play.type === 'RUN') {
-      const path = this.play.runPath!.map(([dx, dy]) => ({ x: this.los + dx, y: dy }));
+      const path = resolveRunPath(this.los, this.play.runPath!);
       const next = path.find((p) => p.x > a.x + 0.8);
       if (next) dir = this.unit(next.x - a.x, next.y - a.y);
     }
@@ -992,23 +1014,41 @@ export class LivePlay {
   private assignBallPlays(plan: ThrowPlan) {
     const L = plan.to;
     const arrive = plan.T;
+    const aim = this.throwAim ?? L;
+    // The receiver the QB threw to: the one whose path, carried on to the ball's arrival,
+    // comes closest to where he aimed (he leads a man, he doesn't throw at the landing spot)
+    let intended: Actor | null = null;
+    let intendedOff = INTENDED_RADIUS;
+    // The receiver who can get closest to where it actually comes down
     let best: Actor | null = null;
     let bestMiss = Infinity;
+    const reacts = new Map<ActorId, number>();
     for (const r of this.receivers()) {
       // He's looking for it on a short route; running straight away from the QB, he picks it up later
       const away = r.vx > 6 && Math.abs(r.vy) < 3 ? 0.3 : 0;
       const react = 0.1 + (100 - r.r.catching) / 500 + away;
+      reacts.set(r.id, react);
+      const off = this.reachMiss(r, aim, arrive, arrive);
+      if (off < intendedOff) {
+        intendedOff = off;
+        intended = r;
+      }
       const miss = this.reachMiss(r, L, arrive, react);
       if (miss < bestMiss) {
         bestMiss = miss;
         best = r;
-        best.trackAt = this.time + react;
       }
     }
-    if (best && bestMiss < 1.8) {
-      best.ballSpot = { ...L };
-      best.adjust = this.offLine(best, L);
-      this.target = best.id;
+    // The intended man attacks any ball he can get near; nobody else cuts in front of him.
+    // Only if he can't get there does whoever can make a play on it go.
+    let who: Actor | null = null;
+    if (intended && this.reachMiss(intended, L, arrive, reacts.get(intended.id)!) < ATTEMPT_RADIUS) who = intended;
+    else if (best && bestMiss < LOOSE_BALL_RADIUS) who = best;
+    if (who) {
+      who.trackAt = this.time + reacts.get(who.id)!;
+      who.ballSpot = { ...L };
+      who.adjust = this.offLine(who, L);
+      this.target = who.id;
     }
     this.actors.forEach((d) => {
       if (d.offense) return;
@@ -1192,8 +1232,17 @@ export class LivePlay {
       });
       return { a: best as Actor | null, d: bd };
     };
-    const rec = near(true, 1.9);
+    let rec = near(true, 1.9);
     const dfn = near(false, 1.6);
+    // The man it was thrown to, a step short, lays out for it
+    const tgt = this.target ? this.actors.get(this.target) : null;
+    if (!rec.a && tgt && tgt.offense && !tgt.down && !tgt.engaged) {
+      const d = len(tgt.x - L.x, tgt.y - L.y);
+      if (d < DIVE_REACH) {
+        rec = { a: tgt, d };
+        this.setAction(tgt, 'dive');
+      }
+    }
 
     // A defender in front of the receiver gets the first shot at it
     if (dfn.a && (!rec.a || dfn.d < rec.d - 0.6) && inBounds) {
@@ -1275,7 +1324,14 @@ export class LivePlay {
 
   private incomplete(kind: 'incomplete' | 'drop' | 'breakup', actor?: ActorId) {
     this.ball.mode = 'loose';
-    this.actors.forEach((a) => (a.ballSpot = null));
+    this.actors.forEach((a) => {
+      a.ballSpot = null;
+      // Laid out for it and missed: he stays down a beat
+      if (a.offense && a.action === 'dive' && a.actionAt === this.time) {
+        a.down = true;
+        a.upAt = this.time + 0.9;
+      }
+    });
     this.emit(kind === 'incomplete' ? 'incomplete' : kind, actor, { x: this.ball.x, y: this.ball.y });
     this.whistle('incomplete', null);
   }

@@ -9,6 +9,7 @@ import { resolvePlay, simulateOutcome } from '@/lib/gameEngine';
 import { mulberry32 } from '@/lib/rng';
 import type { PlayId } from '@/lib/playbook';
 import { BroadcastField } from './BroadcastField';
+import { TouchControls, touchCapable } from './TouchControls';
 
 export type FieldMode = 'loading' | '3d' | '2d';
 
@@ -47,6 +48,9 @@ export function Field3D(props: Field3DProps) {
   const latest = useRef(props);
   latest.current = props;
   const [mode, setMode] = useState<FieldMode>('loading');
+  /** The scene once it is up, for the touch controls. */
+  const [liveScene, setLiveScene] = useState<FieldScene | null>(null);
+  const [touch, setTouch] = useState(false);
 
   useEffect(() => {
     latest.current.onMode?.(mode);
@@ -73,6 +77,9 @@ export function Field3D(props: Field3DProps) {
         return;
       }
       sceneRef.current = scene;
+      const stick = scene.features.joystick;
+      setTouch(stick === 'on' || (stick === 'auto' && touchCapable()));
+      setLiveScene(scene);
       ro = new ResizeObserver(() => scene?.resize());
       ro.observe(hostRef.current);
       setMode('3d');
@@ -82,6 +89,7 @@ export function Field3D(props: Field3DProps) {
       ro?.disconnect();
       scene?.dispose();
       sceneRef.current = null;
+      setLiveScene(null);
     };
     // The teams are fixed for a game; a new draft remounts the game screen
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -153,13 +161,14 @@ export function Field3D(props: Field3DProps) {
   }
 
   return (
-    <div className="relative h-[clamp(440px,calc(100svh-4.5rem),1000px)] w-full overflow-hidden bg-stands-950">
+    <div className="relative h-[clamp(300px,calc(100svh-4.5rem),1000px)] w-full overflow-hidden bg-stands-950">
       <div
         ref={hostRef}
         className={`absolute inset-0 ${live && controls ? 'cursor-crosshair' : ''}`}
         aria-label="3D field. Space or click to snap, W A S D to move, mouse to aim, click to throw."
         role="application"
       />
+      {touch && liveScene && mode === '3d' && <TouchControls scene={liveScene} />}
       {/* Cut to black between plays */}
       <div ref={fadeRef} className="pointer-events-none absolute inset-0 bg-stands-950" style={{ opacity: 0 }} />
       {mode === 'loading' && (

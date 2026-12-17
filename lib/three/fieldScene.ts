@@ -12,6 +12,20 @@ import * as P from './poses';
 import { Stadium, W } from './stadium';
 import { HOUSE_UNIFORM, roadUniform, uniformFor } from './uniforms';
 import { nameTagTexture } from './textures';
+import { RouteArt } from './routeArt';
+import { fixturesEnabled } from '@/lib/devFixtures';
+import { Features, readFeatures } from './features';
+import { previewRoutes } from '@/lib/live/routePreview';
+import type { Skill } from '@/lib/playbook';
+import { Vec, stickToField } from '@/lib/touchStick';
+
+/** What the touch controls need to know, sent when it changes. */
+export interface HudState {
+  /** A live snap the player is moving someone in: the stick is awake. */
+  live: boolean;
+  /** Receivers the QB can throw to right now (empty when he can't throw). */
+  receivers: { id: Id; number: number | null; name: string }[];
+}
 
 type Id = ActorId;
 export type Role = 'OL' | 'C' | 'QB' | 'RB' | 'WR' | 'TE' | 'DL' | 'LB' | 'DB';
@@ -125,6 +139,10 @@ export class FieldScene {
   /** Scene time the throw button went down: hold it for a bullet, tap it for a lob. */
   private pressAt: number | null = null;
   private snapPress = false;
+  /** On-screen stick, screen right/up, already through its dead zone (null: untouched). */
+  private stick: Vec | null = null;
+  private hudKey = '';
+  private hudListener: ((h: HudState) => void) | null = null;
   private readonly raycaster = new THREE.Raycaster();
   private readonly ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
@@ -139,6 +157,9 @@ export class FieldScene {
   private readonly runnerRing: THREE.Mesh;
   private readonly openRings = new Map<Id, THREE.Mesh>();
   private ballPrev = new THREE.Vector3();
+  /** Pre-snap routes of the called play. */
+  private readonly routeArt = new RouteArt();
+  readonly features: Features;
 
   constructor(
     private readonly host: HTMLElement,
@@ -150,8 +171,12 @@ export class FieldScene {
   ) {
     this.los = initial.los;
     this.lineToGain = initial.lineToGain;
+    this.features = readFeatures();
     const r = (this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }));
-    r.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const small = window.innerWidth < 768;
+    const lit = this.features.lighting;
+    // Fill-rate is most of the frame: 1.5x on desktop, 1.25x on phones (the HUD is HTML, always native)
+    r.setPixelRatio(Math.min(window.devicePixelRatio, lit ? (small ? 1.25 : 1.5) : 2));
     r.shadowMap.enabled = true;
     r.shadowMap.type = THREE.PCFSoftShadowMap;
     r.toneMapping = THREE.ACESFilmicToneMapping;
@@ -168,8 +193,7 @@ export class FieldScene {
     s.environment = stadiumEnvironment(r);
     s.environmentIntensity = 0.85;
 
-    const small = window.innerWidth < 768;
-    s.add(new THREE.HemisphereLight('#9FB4E8', '#18301A', 0.3));
+    s.add(new THREE.HemisphereLight('#9FB4E8', '#18301A', lit ? 0.42 : 0.3));
     const flood = (color: string, intensity: number, map: number) => {
       const l = new THREE.DirectionalLight(color, intensity);
       l.castShadow = true;
@@ -187,9 +211,15 @@ export class FieldScene {
       s.add(l, l.target);
       return l;
     };
-    this.key = flood('#FFF0DA', 3.1, small ? 1024 : 4096);
-    this.key2 = flood('#E4ECFF', 1.15, small ? 512 : 2048);
-    this.key2.castShadow = !small;
+    // One shadow-casting key, its shadow fitted to the players (fitShadow); the far-side light only fills
+    this.key = flood('#FFF0DA', 3.1, lit ? (small ? 1024 : 2048) : small ? 1024 : 4096);
+    this.key2 = flood('#E4ECFF', lit ? 0.95 : 1.15, small ? 512 : 2048);
+    this.key2.castShadow = lit ? false : !small;
+    if (lit) {
+      this.key.shadow.radius = 4;
+      this.key.shadow.bias = -0.0004;
+      this.key.shadow.normalBias = 0.02;
+    }
 
     this.stadium = new Stadium(defense, r.capabilities.maxTextureSize >= 4096 && !small ? 4096 : 2048, small);
     s.add(this.stadium.group);
@@ -245,6 +275,7 @@ export class FieldScene {
       s.add(ring);
     }
 
+    s.add(this.routeArt.mesh);
     this.buildTeams(defense, draft);
     this.placeFormation();
     this.stadium.setLines(this.los, this.lineToGain);
@@ -254,6 +285,26 @@ export class FieldScene {
     this.listen();
     if (autoplay) this.loop();
     void this.useModelFile();
+    if (fixturesEnabled) this.devHooks();
+  }
+
+  /** Development only: hooks for scripts/capture.mjs (aim at a receiver, renderer counters). */
+  private devHooks() {
+    const w = window as unknown as Record<string, unknown>;
+    w.__tmdAimAt = (id: Id) => {
+      const r = this.live?.actors.get(id);
+      if (!r) return null;
+      const p = W(r.x + r.vx * 0.9, r.y + r.vy * 0.9, 0).project(this.camera);
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      return { x: rect.left + ((p.x + 1) / 2) * rect.width, y: rect.top + ((1 - p.y) / 2) * rect.height };
+    };
+    w.__tmdState = () => ({ phase: this.live?.phase ?? null, qb: this.live ? { x: this.live.qb.x, y: this.live.qb.y } : null, routes: this.routeArt.shown });
+    this.frameStats = { cpuMs: 0, calls: 0, triangles: 0 };
+    this.renderer.info.autoReset = false;
+    Object.defineProperty(w, '__tmdStats', {
+      configurable: true,
+      get: () => ({ ...this.frameStats, calls: this.frameStats!.calls, triangles: this.frameStats!.triangles, geometries: this.renderer.info.memory.geometries, textures: this.renderer.info.memory.textures, pixelRatio: this.renderer.getPixelRatio() }),
+    });
   }
 
   // ------------------------------------------------------------------ public API
@@ -269,6 +320,7 @@ export class FieldScene {
       return;
     }
     if (live === null) {
+      this.routeArt.clear();
       if (this.live) this.cutTo({ live: null, hooks });
       return;
     }
@@ -300,10 +352,42 @@ export class FieldScene {
   setControls(on: boolean) {
     this.controls = on;
     if (!on) {
+      this.stick = null;
       this.keys.clear();
       this.throwClick = false;
       this.snapPress = false;
     }
+  }
+
+  /** The on-screen stick (touch screens). Null or zero lets go. */
+  setStick(v: Vec | null) {
+    this.stick = v && (v.x || v.y) ? v : null;
+  }
+
+  /**
+   * Throws a lob to a receiver (the touch buttons): aims where he will be when the
+   * ball comes down, through the same throw input a click makes.
+   */
+  throwTo(id: Id) {
+    const live = this.live;
+    if (!live || !this.controls || !live.canThrow()) return;
+    const r = live.actors.get(id);
+    if (!r) return;
+    let aim: Pt = { x: r.x, y: r.y };
+    for (let i = 0; i < 3; i++) {
+      const T = live.previewThrow(aim, 'lob').T;
+      aim = { x: r.x + r.vx * T, y: r.y + r.vy * T };
+    }
+    this.aim = aim;
+    this.pressAt = null;
+    this.throwClick = true;
+    this.throwBullet = false;
+  }
+
+  /** Hears what the touch controls need (live or not, who can be thrown to). */
+  onHud(cb: ((h: HudState) => void) | null) {
+    this.hudListener = cb;
+    this.hudKey = '';
   }
 
   /** Snaps the called play (the on-screen button does this too). */
@@ -350,6 +434,7 @@ export class FieldScene {
       o.geometry.dispose();
       (o.material as THREE.Material).dispose();
     });
+    this.routeArt.dispose();
     this.stadium.dispose();
     this.pipeline.dispose();
     this.scene.environment?.dispose();
@@ -378,7 +463,10 @@ export class FieldScene {
     this.keys.delete(e.code);
   };
 
-  private readonly onBlur = () => this.keys.clear();
+  private readonly onBlur = () => {
+    this.keys.clear();
+    this.stick = null;
+  };
 
   private readonly onPointerMove = (e: PointerEvent) => {
     this.aim = this.fieldPoint(e);
@@ -447,9 +535,40 @@ export class FieldScene {
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) x -= 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) y += 1;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) y -= 1;
-    if (!x && !y) return null;
+    if (!x && !y) return this.stickInput();
     const l = Math.hypot(x, y);
     return { x: x / l, y: y / l };
+  }
+
+  /** The on-screen stick through the camera: up on the screen is where the camera looks. */
+  private stickInput(): Pt | null {
+    if (!this.stick) return null;
+    const fx = -(this.camLook.z - this.camPos.z);
+    const fy = this.camLook.x - this.camPos.x;
+    const l = Math.hypot(fx, fy) || 1;
+    const v = stickToField(this.stick, { x: fx / l, y: fy / l });
+    const m = Math.hypot(v.x, v.y);
+    return m > 1 ? { x: v.x / m, y: v.y / m } : v;
+  }
+
+  /** Tells the touch controls when what they show changes. */
+  private updateHud() {
+    if (!this.hudListener) return;
+    const live = this.resetAt === null ? this.live : null;
+    const on = Boolean(live && this.controls && live.phase === 'live' && live.controlled());
+    if (!on) this.stick = null;
+    const can = on && live!.canThrow();
+    const ids = can ? live!.receivers().map((r) => r.id) : [];
+    const key = `${on}|${ids.join(',')}`;
+    if (key === this.hudKey) return;
+    this.hudKey = key;
+    this.hudListener({
+      live: on,
+      receivers: ids.map((id) => {
+        const a = this.actors.get(id);
+        return { id, number: a?.look.number ?? null, name: a?.look.name?.split(' ').slice(-1)[0] ?? id.toUpperCase() };
+      }),
+    });
   }
 
   // ------------------------------------------------------------------ setup
@@ -459,7 +578,7 @@ export class FieldScene {
    * then, and for good if it fails, the procedural players stay on the field.
    */
   private async useModelFile() {
-    const asset = await loadPlayerAsset();
+    const asset = await loadPlayerAsset(this.features.players ? undefined : '/models/player-classic.glb');
     if (!asset || this.disposed) return;
     this.actors.forEach((a) => {
       let next: GltfPlayer;
@@ -586,13 +705,25 @@ export class FieldScene {
     this.raf = requestAnimationFrame(this.loop);
     // Capped so a stall doesn't jump the play, but high enough that a slow device keeps real time
     const dt = Math.min(0.1, this.clock.getDelta());
+    const t0 = this.frameStats ? performance.now() : 0;
+    if (this.frameStats) this.renderer.info.reset();
     this.time += dt;
     this.update(dt);
     this.pipeline.render(dt * 1000);
+    const fs = this.frameStats;
+    if (fs) {
+      fs.cpuMs = performance.now() - t0;
+      fs.calls = this.renderer.info.render.calls;
+      fs.triangles = this.renderer.info.render.triangles;
+    }
   };
+
+  /** Capture builds only: whole-frame counters (the composer's passes summed) and main-thread time. */
+  private frameStats: { cpuMs: number; calls: number; triangles: number } | null = null;
 
   /** Hold the tableau, fade to black, then come back with `next` (or the base formation). */
   private cutTo(next: { live: LivePlay | null; hooks: FieldHooks }, hold = 0.35) {
+    this.routeArt.clear();
     this.pending = next;
     if (this.resetAt === null) this.resetAt = this.time + hold;
   }
@@ -639,7 +770,9 @@ export class FieldScene {
     });
 
     this.updateBall(dt);
+    this.updateRoutes();
     this.updateOverlays(dt);
+    this.updateHud();
     this.stadium.update(dt, this.time);
     this.aimCamera(dt, false);
   }
@@ -648,6 +781,8 @@ export class FieldScene {
   private drive(live: LivePlay, dt: number) {
     if (live.phase === 'pre') {
       if (this.snapPress && this.controls) {
+        // Routes come off the field the moment the ball is snapped
+        this.routeArt.clear();
         live.snap();
         this.hooks.onSnap?.();
         this.stadium.setExcitement(0.3);
@@ -888,6 +1023,26 @@ export class FieldScene {
     this.ballPrev.copy(p);
   }
 
+  /**
+   * The called play's routes, from the players' spots at the line, until the snap. Built
+   * once per call (cached on the play and the spot) and gone during live action.
+   */
+  private updateRoutes() {
+    const live = this.live;
+    const on = this.features.routes && live !== null && live.phase === 'pre' && this.resetAt === null && !this.pending && this.fade < 0.5;
+    if (!on || !live) {
+      if (this.routeArt.shown || live?.phase !== 'pre') this.routeArt.clear();
+      return;
+    }
+    const spots: Partial<Record<Skill, Pt>> = {};
+    for (const id of ['wr1', 'wr2', 'te', 'rb'] as Skill[]) {
+      const a = live.actors.get(id);
+      if (a) spots[id] = { x: a.x, y: a.y };
+    }
+    const phone = Math.min(this.host.clientWidth, this.host.clientHeight) < 500;
+    this.routeArt.show(previewRoutes(live.play, spots, live.los), `${live.play.id}@${live.los}`, live.los, phone);
+  }
+
   /** Reticle, throw arc, landing spot, open-receiver rings and the marker under whoever you control. */
   private updateOverlays(dt: number) {
     const live = this.resetAt === null ? this.live : null;
@@ -1026,5 +1181,45 @@ export class FieldScene {
     this.key.target.position.copy(focus);
     this.key2.position.set(focus.x + 30, 40, focus.z - 16);
     this.key2.target.position.copy(focus);
+    if (this.features.lighting) this.fitShadow();
+  }
+
+  private shadowHalf = 0;
+  private readonly lightView = new THREE.Matrix4();
+  private readonly tmpV = new THREE.Vector3();
+
+  /**
+   * Fits the key light's shadow to the players on the field (in 4-yard steps so it
+   * doesn't breathe) and snaps it to whole shadow texels so edges don't crawl as the
+   * camera tracks.
+   */
+  private fitShadow() {
+    const l = this.key;
+    const focus = this.camLook;
+    let reach = 10;
+    this.actors.forEach((a) => {
+      reach = Math.max(reach, Math.hypot(a.pos.y - focus.x, -a.pos.x - focus.z));
+    });
+    const half = Math.min(44, Math.ceil((reach + 4) / 4) * 4);
+    const sc = l.shadow.camera;
+    if (half !== this.shadowHalf) {
+      this.shadowHalf = half;
+      sc.left = -half;
+      sc.right = half;
+      sc.top = half;
+      sc.bottom = -half;
+      sc.updateProjectionMatrix();
+    }
+    // Snap the light's target to the texel grid in light space
+    const texel = (2 * half) / l.shadow.mapSize.x;
+    const dir = this.tmpV.copy(l.position).sub(l.target.position).normalize();
+    this.lightView.lookAt(dir, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0));
+    const inv = this.lightView.clone().invert();
+    const p = focus.clone().applyMatrix4(inv);
+    p.x = Math.round(p.x / texel) * texel;
+    p.y = Math.round(p.y / texel) * texel;
+    p.applyMatrix4(this.lightView);
+    l.target.position.copy(p);
+    l.position.copy(p).addScaledVector(dir, 60);
   }
 }

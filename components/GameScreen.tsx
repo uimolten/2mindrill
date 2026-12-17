@@ -7,6 +7,7 @@ import { downAndDistance, formatClock, resolvePlay, yardLineLabel } from '@/lib/
 import { PlayId, playById } from '@/lib/playbook';
 import { LiveEvent, LivePlay } from '@/lib/live/livePlay';
 import { mulberry32 } from '@/lib/rng';
+import { fixturesEnabled } from '@/lib/devFixtures';
 import { Field3D, FieldMode } from './game/Field3D';
 import { Scorebug } from './game/Scorebug';
 import { PlayCallTray } from './game/PlayCallTray';
@@ -62,7 +63,12 @@ function bannerFor(play: PlayResult, after: GameState): BannerData {
 
 const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T) => Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback), ms))]);
 
-const newSeed = () => Math.floor(Math.random() * 2 ** 31);
+/** Development only: ?seed=N replays the same snaps, for matched captures (scripts/capture.mjs). */
+const fixedSeed = (): number => {
+  if (!fixturesEnabled || typeof window === 'undefined') return 0;
+  return Number(new URLSearchParams(window.location.search).get('seed')) || 0;
+};
+const newSeed = () => fixedSeed() || Math.floor(Math.random() * 2 ** 31);
 
 function Key({ children }: { children: React.ReactNode }) {
   return <kbd className="inline-grid min-w-6 place-items-center bg-chalk px-1.5 py-0.5 font-cond text-xs font-black text-stands-900">{children}</kbd>;
@@ -333,11 +339,12 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
                   <span>Play running…</span>
                 ) : play.type === 'PASS' ? (
                   <>
-                    <span className="hidden items-center gap-1.5 md:flex"><Key>W</Key><Key>A</Key><Key>S</Key><Key>D</Key> move</span>
-                    <span className="hidden items-center gap-1.5 md:flex"><Key>Mouse</Key> aim</span>
-                    <span className="hidden items-center gap-1.5 md:flex"><Key>Click</Key> lob</span>
-                    <span className="hidden items-center gap-1.5 md:flex"><Key>Hold</Key> bullet</span>
-                    <span className="md:hidden">Tap to lob, hold for a bullet</span>
+                    <span className="hidden items-center gap-1.5 md:flex [@media(pointer:coarse)]:!hidden"><Key>W</Key><Key>A</Key><Key>S</Key><Key>D</Key> move</span>
+                    <span className="hidden items-center gap-1.5 md:flex [@media(pointer:coarse)]:!hidden"><Key>Mouse</Key> aim</span>
+                    <span className="hidden items-center gap-1.5 md:flex [@media(pointer:coarse)]:!hidden"><Key>Click</Key> lob</span>
+                    <span className="hidden items-center gap-1.5 md:flex [@media(pointer:coarse)]:!hidden"><Key>Hold</Key> bullet</span>
+                    <span className="md:hidden [@media(pointer:coarse)]:!hidden">Tap to lob, hold for a bullet</span>
+                    <span className="hidden [@media(pointer:coarse)]:!inline">Stick to move · tap a receiver to throw</span>
                     <span className="hidden text-chalk-dim md:inline">Yellow ring: open receiver</span>
                   </>
                 ) : (

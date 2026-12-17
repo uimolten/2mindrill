@@ -1,10 +1,11 @@
 'use client';
 
-import React, { Suspense, useCallback, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { AnimatePresence } from 'framer-motion';
 import { DraftState, GameState } from '@/types/game';
 import { initializeGameState } from '@/lib/gameEngine';
+import { fixturesEnabled } from '@/lib/devFixtures';
 import { DraftScreen } from '@/components/DraftScreen';
 import { GameScreen } from '@/components/GameScreen';
 import { MatchupIntro } from '@/components/MatchupIntro';
@@ -28,6 +29,21 @@ function PlayInner() {
   const [phase, setPhase] = useState<Phase>('draft');
   const [draftState, setDraftState] = useState<DraftState>(EMPTY_DRAFT);
   const [gameState, setGameState] = useState<GameState>(initializeGameState());
+
+  // Development only: ?fixture=drive jumps to a fixed draft and situation (own 16, 3rd & 19,
+  // 1:38) so screenshots and profiles can be matched before and after a change.
+  const fixture = fixturesEnabled ? params.get('fixture') : null;
+  useEffect(() => {
+    if (fixture !== 'drive') return;
+    fetch('/api/dev-fixture')
+      .then((r) => r.json())
+      .then((d: DraftState) => {
+        setDraftState(d);
+        setGameState({ ...initializeGameState(), gameStatus: 'IN_PROGRESS', fieldPosition: 16, down: 3, distance: 19, lineOfGain: 35, clockSeconds: 98 });
+        setPhase('game');
+      })
+      .catch((err) => console.error('fixture failed', err));
+  }, [fixture]);
 
   const startGame = () => {
     if (!draftState.isComplete) return;
