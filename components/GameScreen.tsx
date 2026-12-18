@@ -162,7 +162,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
   // The QB gets the offense set with a call of his own a beat after they line up
   useEffect(() => {
     if (!presnap || tutorial) return;
-    const t = setTimeout(() => cadence('hut', 0.6), 1300);
+    const t = setTimeout(() => cadence('set', 0.8), 1300);
     return () => clearTimeout(t);
   }, [presnap, called?.seed, tutorial]);
   // Big downs: the stands rock until the snap
@@ -204,7 +204,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
 
   const handleSnap = useCallback(() => {
     setSnapped(true);
-    cadence('hut2', 1.1); // "Hut!"
+    cadence('hut', 1.1); // "Hut!"
     clearOc();
   }, [clearOc]);
 

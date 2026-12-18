@@ -77,7 +77,7 @@ export function whistle(duration = 0.35) {
 
 // ---------- recorded samples ----------
 
-type SampleName = 'crowd-bed' | 'crowd-swell' | 'crowd-cheer' | 'crowd-gasp' | 'qb-hut' | 'qb-hut2' | 'qb-hike';
+type SampleName = 'crowd-bed' | 'crowd-swell' | 'crowd-cheer' | 'crowd-gasp' | 'qb-set' | 'qb-hut' | 'qb-hut2';
 const samples = new Map<SampleName, AudioBuffer>();
 const loading = new Map<SampleName, Promise<AudioBuffer | null>>();
 
@@ -101,7 +101,7 @@ function loadSample(ac: AudioContext, name: SampleName): Promise<AudioBuffer | n
 export function preloadStadium() {
   const ac = audio();
   if (!ac) return;
-  (['crowd-bed', 'crowd-swell', 'crowd-cheer', 'crowd-gasp', 'qb-hut', 'qb-hut2', 'qb-hike'] as SampleName[]).forEach((n) => void loadSample(ac, n));
+  (['crowd-bed', 'crowd-swell', 'crowd-cheer', 'crowd-gasp', 'qb-set', 'qb-hut', 'qb-hut2'] as SampleName[]).forEach((n) => void loadSample(ac, n));
 }
 
 /** Slapback off the stands for voices on the field: two soft, darker repeats. */
@@ -146,13 +146,13 @@ function playSample(ac: AudioContext, buf: AudioBuffer, opts: { gain: number; ra
 }
 
 /**
- * The QB's cadence, from a recorded voice: 'hut' (the set call), 'hut2' (the snap) or
- * 'hike', echoing off the stands.
+ * The QB's cadence, a real QB's voice: 'set' once the offense is lined up, 'hut' on the
+ * snap (one of two takes, so it doesn't sound canned), echoing off the stands.
  */
-export function cadence(word: 'hut' | 'hut2' | 'hike' = 'hut2', loud = 1) {
+export function cadence(word: 'set' | 'hut' = 'hut', loud = 1) {
   const ac = audio();
   if (!ac) return;
-  const name = `qb-${word}` as SampleName;
+  const name: SampleName = word === 'set' ? 'qb-set' : Math.random() < 0.5 ? 'qb-hut' : 'qb-hut2';
   const buf = samples.get(name);
   if (!buf) {
     void loadSample(ac, name);
