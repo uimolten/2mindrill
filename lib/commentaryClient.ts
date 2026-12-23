@@ -36,6 +36,8 @@ export function commentaryRequest(
       isInterception: play.isInterception,
       outOfBounds: play.outOfBounds,
       hitWhileThrowing: play.hitWhileThrowing,
+      how: play.how,
+      by: play.by,
     },
     before: situation(before),
     after: situation(after),

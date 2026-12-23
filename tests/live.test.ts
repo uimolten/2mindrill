@@ -339,3 +339,62 @@ describe('beating the deep coverage', () => {
     expect(elite).toBeGreaterThan(avg * 2);
   });
 });
+
+describe('the ball in flight', () => {
+  /** Ball positions tick by tick from the throw until it stops, for one play. */
+  function track(seed: number, bot: Bot) {
+    const p = new LivePlay({ draft: draft({ defense: SEATTLE }), play: playById('dagger'), state: live(), seed });
+    p.snap();
+    const path: { x: number; y: number; z: number; mode: string; tumbling: boolean }[] = [];
+    for (let f = 0; f < 60 * 12; f++) {
+      p.step(1 / 60, bot(p));
+      const b = p.ball;
+      if (b.mode === 'air' || b.mode === 'loose' || (b.mode === 'dead' && path.length)) path.push({ x: b.x, y: b.y, z: b.z, mode: b.mode, tumbling: b.tumbling });
+      if (b.mode === 'dead') break;
+    }
+    return { p, path };
+  }
+  const nobody: Bot = (p) => (p.canThrow() && p.time > 1 ? { aim: { x: p.qb.x + 22, y: SIDELINE + 4 }, throw: true } : {});
+
+  it('follows one parabola from the hand to the turf, with no stall or jump', () => {
+    let seen = 0;
+    for (const s of seeds(12)) {
+      const { p, path } = track(s, nobody);
+      const ground = path.findIndex((q) => q.tumbling);
+      if (p.outcome?.how !== 'out_of_bounds' || ground < 10) continue;
+      seen++;
+      expect(path.slice(0, ground).some((q) => q.mode === 'loose')).toBe(true);
+      const step = Math.hypot(path[2].x - path[1].x, path[2].y - path[1].y);
+      for (let i = 2; i < ground - 1; i++) {
+        // Even forward speed, and the same pull of gravity on every tick
+        expect(Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y)).toBeCloseTo(step, 5);
+        expect(path[i + 1].z - 2 * path[i].z + path[i - 1].z).toBeCloseTo(-10.72 / 3600, 5);
+      }
+    }
+    expect(seen).toBeGreaterThan(5);
+  });
+
+  it('bounces on past where it landed and comes to rest', () => {
+    const { path } = track(3, nobody);
+    const ground = path.findIndex((q) => q.tumbling);
+    const end = path[path.length - 1];
+    expect(Math.max(...path.slice(ground).map((q) => q.z))).toBeGreaterThan(0.4);
+    expect(Math.hypot(end.x - path[ground].x, end.y - path[ground].y)).toBeGreaterThan(1.5);
+    expect(end.mode).toBe('dead');
+  });
+
+  it('says how every pass came out, and which defender got to it', () => {
+    const hows = new Set<string>();
+    for (const id of ['slants', 'dagger', 'quick_outs'] as PlayId[]) {
+      for (const s of seeds(60)) {
+        const { o } = run(id, s, throwToPrimary);
+        if (o.kind === 'incomplete') {
+          expect(o.how).toBeTruthy();
+          hows.add(o.how!);
+        }
+        if (o.kind === 'interception' || o.kind === 'sack' || o.how === 'broken_up' || o.how === 'tipped') expect(o.by).toBeTruthy();
+      }
+    }
+    expect(hows.size).toBeGreaterThan(2);
+  });
+});

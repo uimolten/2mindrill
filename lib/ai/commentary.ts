@@ -1,3 +1,4 @@
+import { defender, missText } from '@/lib/playDetail';
 import type { CommentaryRequest } from './schemas';
 import { formatClock, ordinal, yardLineLabel, yards } from '@/lib/gameEngine';
 
@@ -26,9 +27,9 @@ export function commentaryFacts(req: CommentaryRequest) {
   return {
     play: playLine(req),
     result: play.isInterception
-      ? 'Intercepted by the defense, game over'
+      ? `Intercepted by ${play.by ? defender(play.by, 'a') : 'the defense'}, game over`
       : play.playType === 'PASS' && !play.isComplete
-        ? `Incomplete pass${play.hitWhileThrowing ? ' (the QB was hit as he threw)' : ''}, no gain, clock stops`
+        ? `Incomplete pass${play.hitWhileThrowing ? ' (the QB was hit as he threw)' : play.how ? ` (${missText(play, req.quarterback, play.targetPlayerName)})` : ''}, no gain, clock stops`
         : `${play.isSack ? 'Sacked, loss' : play.yardsGained >= 0 ? 'Gain' : 'Loss'} of ${yards(Math.abs(play.yardsGained))}${play.outOfBounds ? ', out of bounds, clock stops' : ''}`,
     before: `${ordinal(before.down)} & ${before.distance} at ${spot(before.fieldPosition)}, ${formatClock(before.clockSeconds)} left`,
     after: play.isTouchdown
@@ -75,6 +76,9 @@ export function fallbackCommentary(req: CommentaryRequest): string {
   }
   if (play.playType === 'PASS' && !play.isComplete && play.hitWhileThrowing) {
     return `${qb} takes a shot as he releases and the ball wobbles short of ${who}. Incomplete; ${ordinal(after.down)} and ${after.distance}.`;
+  }
+  if (play.playType === 'PASS' && !play.isComplete && play.how) {
+    return `${missText(play, qb, who)} The clock stops; ${ordinal(after.down)} and ${after.distance} coming up.`;
   }
   if (play.playType === 'PASS' && !play.isComplete) {
     return `${qb} looks for ${who}, and it's incomplete. The clock stops; ${ordinal(after.down)} and ${after.distance} coming up.`;

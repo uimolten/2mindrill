@@ -8,6 +8,7 @@ import {
   BallCarrierSlot,
   TargetReceiver,
 } from '@/types/game';
+import { defender, extraText, missText } from '@/lib/playDetail';
 import { Rng, defaultRng } from './rng';
 import { attrs } from './attributes';
 import { PlayDef, PlayId, Skill, playById } from './playbook';
@@ -205,27 +206,31 @@ function describe(o: PlayOutcome, draft: DraftState, play: PlayDef, isTouchdown:
   const out = o.outOfBounds ? ' and gets out of bounds to stop the clock' : '';
   switch (o.kind) {
     case 'sack':
+      if (o.by) return `SACKED! ${defender(o.by, 'A')} gets home and brings ${qb} down for a loss of ${yards(-o.yards)}.`;
       return `SACKED! The ${d.nickname} get home and bring ${qb} down for a loss of ${yards(-o.yards)}.`;
     case 'scramble':
       if (isTouchdown) return `${qb} escapes the rush and takes off... he's going all the way! Touchdown on the scramble!`;
       return `${qb} escapes the pocket and scrambles for ${o.yards >= 0 ? `a gain of ${yards(o.yards)}` : `a loss of ${yards(-o.yards)}`}${out}.`;
     case 'interception':
+      if (o.how === 'jumped') return `INTERCEPTED! ${defender(o.by, 'A')} steps in front of the ${play.name} throw to ${who} and takes it away. That ends it.`;
+      if (o.by) return `INTERCEPTED! ${qb} goes for ${who} on the ${play.name} and ${defender(o.by, 'a')} comes down with it. That ends it.`;
       return `INTERCEPTED! ${qb} goes for ${who} on the ${play.name} and the ${d.nickname} pick it off. That ends it.`;
     case 'incomplete':
       if (o.hitWhileThrowing) return `${qb} gets hit as he lets it go and the pass for ${who} flutters to the turf. Incomplete.`;
+      if (o.how) return `${play.group === 'hail' ? 'HAIL MARY! ' : ''}${missText(o, qb, who)} Incomplete.`;
       if (play.group === 'hail') return `HAIL MARY! ${qb} heaves it into the end zone... and it's knocked down!`;
       return `${qb} fires for ${who} on the ${play.name}, but the pass falls incomplete.`;
     case 'catch':
       if (isTouchdown && play.group === 'hail') return `MIRACLE! ${qb}'s Hail Mary comes down in the arms of ${who} in the end zone for a TOUCHDOWN!`;
       if (isTouchdown) return `TOUCHDOWN! ${qb} finds ${who} and he takes it ${yards(100 - start)} to the end zone!`;
       if (o.yards >= 25) return `DEEP BOMB! ${qb} launches it to ${who} for a massive ${o.yards}-yard gain${out}!`;
-      return `${qb} connects with ${who} on the ${play.name} for ${o.yards >= 0 ? `a gain of ${yards(o.yards)}` : `a loss of ${yards(-o.yards)}`}${out}.`;
+      return `${qb} ${o.how === 'contested_catch' ? `fits it in to ${who} through tight coverage` : o.how === 'open_catch' ? `finds ${who} wide open` : `connects with ${who}`} on the ${play.name} for ${o.yards >= 0 ? `a gain of ${yards(o.yards)}` : `a loss of ${yards(-o.yards)}`}${out}.${extraText(o)}`;
     default:
       if (isTouchdown) return `${who} breaks through on the ${play.name} and he's in! TOUCHDOWN!`;
       if (o.yards === 0) return `${who} runs into a wall at the line and is stopped for no gain.`;
       if (o.yards < 0) return `${who} is met in the backfield by the ${d.nickname} for a loss of ${yards(-o.yards)}!`;
       if (o.yards >= 15) return `BREAKOUT! ${who} finds a seam on the ${play.name} and bursts downfield for ${o.yards} yards${out}!`;
-      return `${who} takes the ${play.name} for a gain of ${yards(o.yards)}${out}.`;
+      return `${who} takes the ${play.name} for a gain of ${yards(o.yards)}${out}.${extraText(o)}`;
   }
 }
 
@@ -312,6 +317,10 @@ export function resolvePlay(
     isInterception,
     outOfBounds: outcome.outOfBounds,
     hitWhileThrowing: outcome.hitWhileThrowing,
+    how: outcome.how,
+    by: outcome.by,
+    airYards: outcome.airYards,
+    brokenTackles: outcome.brokenTackles,
   };
 
   const updatedState: GameState = {

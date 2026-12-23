@@ -124,6 +124,15 @@ export type BallCarrierSlot = 'QB' | TargetReceiver;
  * where, and how long it took. The live game and the statistical engine both produce
  * one; resolvePlay (lib/gameEngine.ts) turns it into the next game state.
  */
+/** How a play ended, beyond its yardage: what happened to a pass, or how the defender got there. */
+export type PlayHow =
+  | 'batted' | 'tipped' | 'broken_up' | 'dropped' | 'overthrown' | 'underthrown' | 'wide' | 'out_of_bounds' | 'out_of_reach' | 'no_receiver'
+  | 'jumped' | 'picked'
+  | 'contested_catch' | 'open_catch';
+
+/** The defender involved, by position (the defenses are units, not named players). */
+export type DefenderPos = 'DE' | 'DT' | 'LB' | 'CB' | 'S';
+
 export interface PlayOutcome {
   playId: string;
   kind: 'run' | 'catch' | 'incomplete' | 'sack' | 'scramble' | 'interception';
@@ -141,6 +150,10 @@ export interface PlayOutcome {
   airYards?: number;
   /** Tackles the carrier broke or made miss. */
   brokenTackles?: number;
+  /** What happened to the pass. */
+  how?: PlayHow;
+  /** Who swatted it, picked it, or made the tackle or sack. */
+  by?: DefenderPos;
 }
 
 export interface PlayResult {
@@ -166,6 +179,10 @@ export interface PlayResult {
   isInterception?: boolean;
   outOfBounds?: boolean;
   hitWhileThrowing?: boolean;
+  how?: PlayHow;
+  by?: DefenderPos;
+  airYards?: number;
+  brokenTackles?: number;
 }
 
 export interface GameState {

@@ -986,6 +986,11 @@ export class FieldScene {
   private readonly tmpQ = new THREE.Quaternion();
   private readonly fwd = new THREE.Vector3(0, 0, 1);
 
+  /** Eases the ball from where it was in flight into a player's hands, so it never jumps there. */
+  private readonly catchFrom = new THREE.Vector3();
+  private catchT = 1;
+  private wasInAir = false;
+
   private updateBall(dt: number) {
     const live = this.live;
     const b = this.ball;
@@ -1005,6 +1010,15 @@ export class FieldScene {
         const socket = inHands ? a.model.handSocket : a.model.tuckSocket;
         socket.getWorldPosition(b.position);
         socket.getWorldQuaternion(b.quaternion);
+        if (this.wasInAir) {
+          this.catchFrom.copy(this.ballPrev);
+          this.catchT = 0;
+          this.wasInAir = false;
+        }
+        if (this.catchT < 1) {
+          this.catchT = Math.min(1, this.catchT + dt / 0.1);
+          b.position.lerpVectors(this.catchFrom, b.position, this.catchT);
+        }
         this.ballPrev.copy(b.position);
         return;
       }
@@ -1012,12 +1026,18 @@ export class FieldScene {
     const at = live.drawBall();
     const p = W(at.x, at.y, Math.max(0.11, at.z));
     if (s.mode === 'snap' && s.z < 0.5) p.y = Math.max(p.y, 0.2);
+    this.wasInAir = s.mode === 'air';
     const v = this.tmp.copy(p).sub(this.ballPrev);
-    if (v.lengthSq() > 1e-6 && s.mode !== 'dead') {
+    if (s.mode === 'loose' && s.tumbling) {
+      // End over end, about the axis square to where it's heading, slowing as it does
+      const speed = v.length() / Math.max(dt, 1e-3);
+      const axis = v.set(v.z, 0, -v.x);
+      if (axis.lengthSq() > 1e-8) b.quaternion.premultiply(this.tmpQ.setFromAxisAngle(axis.normalize(), Math.min(16, speed * 2.2) * dt));
+    } else if (v.lengthSq() > 1e-6 && s.mode !== 'dead') {
       // Nose along the flight path, with a tight spiral
       this.tmpQ.setFromUnitVectors(this.fwd, v.normalize());
       b.quaternion.slerp(this.tmpQ, damp(20, dt));
-      if (s.mode === 'air') b.rotateZ(dt * 40);
+      if (s.mode === 'air' || s.mode === 'loose') b.rotateZ(dt * 40);
     }
     b.position.copy(p);
     this.ballPrev.copy(p);

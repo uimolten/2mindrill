@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { defender, missTitle } from '@/lib/playDetail';
 import { AnimatePresence, motion, useAnimationControls } from 'framer-motion';
 import { GameState, DraftState, PlayOutcome, PlayResult } from '@/types/game';
 import { downAndDistance, formatClock, resolvePlay, yardLineLabel } from '@/lib/gameEngine';
@@ -87,18 +88,32 @@ interface InFlight {
   commentary: CommentaryStream;
 }
 
+/** Who did it, or whose hands it went through, under the banner's headline. */
+function creditLine(play: PlayResult): string | null {
+  if (play.how === 'dropped') return `Off ${play.targetPlayerName}'s hands`;
+  return play.by ? `By ${defender(play.by, 'a')}` : null;
+}
+
+/** The best extra fact about a gain, if there is one. */
+function gainNote(play: PlayResult): string {
+  if (play.brokenTackles) return ` · ${play.brokenTackles} broken ${play.brokenTackles === 1 ? 'tackle' : 'tackles'}`;
+  if (play.how === 'contested_catch') return ' · Contested catch';
+  if (play.how === 'open_catch') return ' · Wide open';
+  return '';
+}
+
 function bannerFor(play: PlayResult, after: GameState): BannerData {
   const spot = yardLineLabel(after.fieldPosition);
   if (play.isTouchdown) return { kind: 'td', title: 'Touchdown', sub: `${play.targetPlayerName} · ${play.yardsGained} yds` };
-  if (play.isInterception) return { kind: 'turnover', title: 'Intercepted', sub: 'The defense takes it away' };
+  if (play.isInterception) return { kind: 'turnover', title: 'Intercepted', sub: creditLine(play) ?? 'The defense takes it away' };
   if (after.endReason === 'SAFETY') return { kind: 'turnover', title: 'Safety', sub: 'Down in your own end zone' };
   if (play.isTurnoverOnDowns) return { kind: 'turnover', title: 'Turnover on downs', sub: `${play.yardsGained} yds, short of the line` };
   if (after.endReason === 'TIME_EXPIRED') return { kind: 'time', title: 'Time expires', sub: `Ball on the ${spot}` };
-  if (play.isSack) return { kind: 'loss', title: 'Sacked', sub: `${play.yardsGained < 0 ? `Loss of ${-play.yardsGained} · ` : ''}${downAndDistance(after)}` };
-  if (play.playType === 'PASS' && !play.isComplete) return { kind: 'incomplete', title: play.hitWhileThrowing ? 'Hit as he throws' : 'Incomplete', sub: `Clock stops · ${downAndDistance(after)}` };
+  if (play.isSack) return { kind: 'loss', title: 'Sacked', sub: `${play.by ? `By ${defender(play.by, 'a')} · ` : ''}${play.yardsGained < 0 ? `Loss of ${-play.yardsGained} · ` : ''}${downAndDistance(after)}` };
+  if (play.playType === 'PASS' && !play.isComplete) return { kind: 'incomplete', title: play.hitWhileThrowing ? 'Hit as he throws' : missTitle(play.how), sub: `${creditLine(play) ?? 'Clock stops'} · ${downAndDistance(after)}` };
   if (play.yardsGained < 0) return { kind: 'loss', title: `Loss of ${-play.yardsGained}`, sub: `${downAndDistance(after)} at the ${spot}` };
-  if (play.isFirstDown) return { kind: 'first', title: play.yardsGained >= 20 ? 'Big play' : 'First down', sub: `+${play.yardsGained} yds · ${play.targetPlayerName}` };
-  return { kind: 'gain', title: `+${play.yardsGained}`, sub: `${play.outOfBounds ? 'Out of bounds · ' : ''}${downAndDistance(after)} at the ${spot}` };
+  if (play.isFirstDown) return { kind: 'first', title: play.yardsGained >= 20 ? 'Big play' : 'First down', sub: `+${play.yardsGained} yds · ${play.targetPlayerName}${gainNote(play)}` };
+  return { kind: 'gain', title: `+${play.yardsGained}`, sub: `${play.outOfBounds ? 'Out of bounds · ' : ''}${downAndDistance(after)} at the ${spot}${gainNote(play)}` };
 }
 
 const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T) => Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback), ms))]);
@@ -282,7 +297,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
             text: lastPlay.description,
             intensity: lastPlay.callIntensity,
             timestamp: formatClock(after.clockSeconds),
-            playDetails: `${lastPlay.playName ?? (lastPlay.playType === 'RUN' ? 'Run' : 'Pass')} · ${lastPlay.targetPlayerName} · ${lastPlay.yardsGained > 0 ? '+' : ''}${lastPlay.yardsGained} yds`,
+            playDetails: `${lastPlay.playName ?? (lastPlay.playType === 'RUN' ? 'Run' : 'Pass')} · ${lastPlay.targetPlayerName} · ${lastPlay.playType === 'PASS' && !lastPlay.isComplete ? (lastPlay.isInterception ? 'Intercepted' : missTitle(lastPlay.how)) : `${lastPlay.yardsGained > 0 ? '+' : ''}${lastPlay.yardsGained} yds`}`,
           },
         ],
       });

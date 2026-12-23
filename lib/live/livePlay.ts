@@ -1,10 +1,10 @@
-import type { Attributes, BallCarrierSlot, Defense, DraftState, GameState, PlayOutcome, Player } from '@/types/game';
+import type { Attributes, BallCarrierSlot, Defense, DefenderPos, DraftState, GameState, PlayHow, PlayOutcome, Player } from '@/types/game';
 import { attrs } from '@/lib/attributes';
 import { DEFENSE, OFFENSE, formation } from '@/lib/playAnimation';
 import { PlayDef, Skill } from '@/lib/playbook';
 import { Rng, mulberry32 } from '@/lib/rng';
 import { DefId, DefenseCall, DefenseRatings, chooseDefense, defenseAlignment, defenseRatings } from './defenseCall';
-import { CATCH_HEIGHT, Pt, ThrowKind, ThrowPlan, ballAt, planThrow, scatter } from './throw';
+import { GRAVITY, Pt, ThrowKind, ThrowPlan, ballAt, planThrow, scatter } from './throw';
 
 /**
  * One live snap, simulated in real time: the player moves the QB (or whoever has the
@@ -65,6 +65,12 @@ export const LOOSE_BALL_RADIUS = 3.5;
 /** A target arriving late stretches out for it: his catch reach at the ball, yards. */
 const DIVE_REACH = 2.6;
 const DT = 1 / 60;
+/** A receiver arriving in stride can still get there this much after the ball does, seconds. */
+const CATCH_WINDOW = 0.25;
+/** Height of a ball lying on the turf. */
+const BALL_REST = 0.12;
+/** Lateral distance to the stadium wall. */
+const WALL_Y = 34.5;
 const MAX_PLAY = 25;
 /** Seconds after the release before the QB's arm comes through (the clip's release frame). */
 export const WINDUP = 0.26;
@@ -132,6 +138,12 @@ export interface BallState {
   px: number;
   py: number;
   pz: number;
+  /** Velocity while it's loose, yards per second. */
+  vx: number;
+  vy: number;
+  vz: number;
+  /** Knocked out of its spiral (tipped, dropped or bounced). */
+  tumbling: boolean;
   plan: ThrowPlan | null;
   releasedAt: number;
 }
@@ -160,6 +172,7 @@ const POS: Record<ActorId, Position> = {
   lt: 'OL', lg: 'OL', c: 'OL', rg: 'OL', rt: 'OL', te: 'TE', wr1: 'WR', wr2: 'WR', qb: 'QB', rb: 'RB',
   de1: 'DL', dt1: 'DL', dt2: 'DL', de2: 'DL', lb1: 'LB', lb2: 'LB', lb3: 'LB', cb1: 'CB', cb2: 'CB', s1: 'S', s2: 'S',
 };
+const defenderPos = (d: { id: ActorId }): DefenderPos => (d.id.startsWith('de') ? 'DE' : d.id.startsWith('dt') ? 'DT' : d.id.startsWith('lb') ? 'LB' : d.id.startsWith('cb') ? 'CB' : 'S');
 const OL: ActorId[] = ['lt', 'lg', 'c', 'rg', 'rt'];
 const DL_BLOCKER: Partial<Record<DefId, ActorId>> = { de1: 'lt', dt1: 'lg', dt2: 'rg', de2: 'rt' };
 const SKILLS: Skill[] = ['wr1', 'wr2', 'te', 'rb'];
@@ -229,6 +242,9 @@ export class LivePlay {
   /** Defenders who already had their chance to get a hand on the ball in flight. */
   private tipTried = new Set<ActorId>();
   private hitOnThrow = false;
+  /** How the pass came out and the defender involved, for the play result. */
+  private how: PlayHow | undefined;
+  private by: DefenderPos | undefined;
   private handedOff = false;
   private caughtBy: ActorId | null = null;
   private scrambling = false;
@@ -255,7 +271,7 @@ export class LivePlay {
     this.def = defenseRatings(defense);
     this.call = chooseDefense(defense, state, this.rng);
     this.qbA = attrs(draft.qb as Player);
-    this.ball = { mode: 'held', holder: null, x: this.los + 0.15, y: 0, z: 0.11, px: this.los + 0.15, py: 0, pz: 0.11, plan: null, releasedAt: 0 };
+    this.ball = { mode: 'held', holder: null, x: this.los + 0.15, y: 0, z: 0.11, px: this.los + 0.15, py: 0, pz: 0.11, vx: 0, vy: 0, vz: 0, tumbling: false, plan: null, releasedAt: 0 };
 
     const f = formation(this.los);
     const dAlign = defenseAlignment(this.call, this.los);
@@ -1223,39 +1239,48 @@ export class LivePlay {
       b.z = 1.2;
       return;
     }
-    if ((b.mode === 'air' || b.mode === 'loose') && b.plan) {
+    if (b.mode === 'air' && b.plan) {
       const s = t - b.releasedAt;
       const p = ballAt(b.plan, s);
-      if (b.mode === 'air' && s >= b.plan.T) {
-        // A receiver arriving in stride can still get there a beat late: the catch point holds
-        // at the landing spot for a quarter second while the ball eases on toward his hands
-        const L = b.plan.to;
-        const late = s - b.plan.T;
-        b.x = L.x + (p.x - L.x) * 0.2;
-        b.y = L.y + (p.y - L.y) * 0.2;
-        b.z = CATCH_HEIGHT - late * 1.5;
-        let reached = false;
-        this.actors.forEach((a) => {
-          if (a.id === this.target && !a.down && len(a.x - L.x, a.y - L.y) < 0.9) reached = true;
-        });
-        if (reached || late >= 0.25) {
-          b.x = L.x;
-          b.y = L.y;
-          this.resolveCatch();
-        }
-        return;
-      }
-      if (b.mode === 'loose') {
-        if (p.z <= 0.12) {
-          b.mode = 'dead';
-          b.z = 0.12;
-          return;
-        }
-      }
       b.x = p.x;
       b.y = p.y;
       b.z = p.z;
-      if (b.mode === 'air') this.laneDefense(s);
+      if (s >= b.plan.T) this.resolveCatch();
+      else this.laneDefense(s);
+    } else if (b.mode === 'loose') {
+      this.looseBall();
+    }
+  }
+
+  /**
+   * An uncaught ball: it keeps the speed it had and falls under gravity, then takes a
+   * few unpredictable hops off the turf and rolls to a stop.
+   */
+  private looseBall() {
+    const b = this.ball;
+    b.x += b.vx * DT;
+    b.y += b.vy * DT;
+    b.z += b.vz * DT - 0.5 * GRAVITY * DT * DT;
+    b.vz -= GRAVITY * DT;
+    // The padded walls around the field
+    if (Math.abs(b.y) > WALL_Y && b.y * b.vy > 0) b.vy *= -0.3;
+    if (b.z > BALL_REST) return;
+    b.z = BALL_REST;
+    b.tumbling = true;
+    if (b.vz < -1.2) {
+      // The points of the ball send it off in odd directions
+      const kick = (this.rng() - 0.5) * 0.9;
+      const c = Math.cos(kick);
+      const n = Math.sin(kick);
+      const keep = 0.5 + this.rng() * 0.2;
+      [b.vx, b.vy] = [(b.vx * c - b.vy * n) * keep, (b.vx * n + b.vy * c) * keep];
+      b.vz *= -(0.35 + this.rng() * 0.25);
+    } else {
+      b.vz = 0;
+      const roll = Math.exp(-2.6 * DT);
+      b.vx *= roll;
+      b.vy *= roll;
+      if (len(b.vx, b.vy) < 0.25) b.mode = 'dead';
     }
   }
 
@@ -1274,20 +1299,41 @@ export class LivePlay {
       const pTip = clamp(0.4 + (d.r.cover - 75) / 200 - Math.max(0, b.z - 2.2), 0.1, 0.6);
       if (this.rng() > pTip) return;
       this.setAction(d, 'catch');
-      if (this.rng() < 0.3 * Math.sqrt(this.def.ballSkills)) return this.intercept(d);
-      this.incomplete('breakup', d.id);
+      if (this.rng() < 0.3 * Math.sqrt(this.def.ballSkills)) return this.intercept(d, 'jumped');
+      this.incomplete('breakup', d.id, d.x < this.los + 3 ? 'batted' : 'tipped');
     });
   }
 
+  /**
+   * The ball is at catch height. The catch is decided now, while it's still on its true
+   * flight path, but with everyone credited for the ground he'd cover in the next quarter
+   * second: up to when the target gets there, if he does.
+   */
   private resolveCatch() {
-    const L = { x: this.ball.x, y: this.ball.y };
+    const L = { x: this.ball.plan!.to.x, y: this.ball.plan!.to.y };
+    /** Closest `a` comes to the landing spot within `w` seconds. */
+    const closest = (a: Actor, w: number) => {
+      const v2 = a.vx * a.vx + a.vy * a.vy;
+      const k = v2 > 0 ? clamp(((L.x - a.x) * a.vx + (L.y - a.y) * a.vy) / v2, 0, w) : 0;
+      return len(a.x + a.vx * k - L.x, a.y + a.vy * k - L.y);
+    };
+    const thrownTo = this.target ? this.actors.get(this.target)! : null;
+    let wait = CATCH_WINDOW;
+    if (thrownTo && !thrownTo.down) {
+      for (let w = 0; w < CATCH_WINDOW; w += DT) {
+        if (closest(thrownTo, w) < 0.9) {
+          wait = w;
+          break;
+        }
+      }
+    }
     const inBounds = Math.abs(L.y) <= SIDELINE - 0.3 && L.x <= END_LINE - 0.3;
     const near = (offense: boolean, reach: number) => {
       let best: Actor | null = null;
       let bd = Infinity;
       this.actors.forEach((a) => {
         if (a.offense !== offense || a.down || a.engaged || a.id === 'qb' || (!offense && this.call.rushers.includes(a.id as DefId))) return;
-        const d = len(a.x - L.x, a.y - L.y);
+        const d = closest(a, wait);
         if (d < reach && d < bd) {
           bd = d;
           best = a;
@@ -1300,7 +1346,7 @@ export class LivePlay {
     // The man it was thrown to, a step short, lays out for it
     const tgt = this.target ? this.actors.get(this.target) : null;
     if (!rec.a && tgt && tgt.offense && !tgt.down && !tgt.engaged) {
-      const d = len(tgt.x - L.x, tgt.y - L.y);
+      const d = closest(tgt, wait);
       if (d < DIVE_REACH) {
         rec = { a: tgt, d };
         this.setAction(tgt, 'dive');
@@ -1313,8 +1359,8 @@ export class LivePlay {
       const pInt = !rec.a
         ? dfn.d < 1.4 ? clamp(0.28 * Math.sqrt(this.def.ballSkills) * (1.6 - dfn.d), 0.04, 0.45) : 0
         : dfn.d < 1.1 ? clamp(0.15 * Math.sqrt(this.def.ballSkills) * (1.25 - dfn.d), 0.02, 0.22) : 0;
-      if (this.rng() < pInt) return this.intercept(dfn.a);
-      if (!rec.a) return this.incomplete('breakup', dfn.a.id);
+      if (this.rng() < pInt) return this.intercept(dfn.a, 'picked');
+      if (!rec.a) return this.incomplete('breakup', dfn.a.id, 'broken_up');
     }
     if (rec.a && inBounds) {
       const r = rec.a;
@@ -1323,7 +1369,7 @@ export class LivePlay {
       // A bullet is on him sooner but comes in hot
       if (this.ball.plan?.kind === 'bullet') p *= 0.95;
       // Scooping one off his shoetops
-      if (this.ball.z < 1.0) p *= 0.9;
+      if (wait > 0.23) p *= 0.9;
       p *= 1 - Math.max(0, rec.d - 0.8) * 0.25;
       let tight = Infinity;
       let draped = 0;
@@ -1346,13 +1392,29 @@ export class LivePlay {
       // Having to come well off his line for it (behind him, over his head, wide) makes it harder
       if (r.id === this.target) p *= 1 - clamp((r.adjust - 2) / 7, 0, 0.7);
       if (this.hitOnThrow) p *= 0.85;
-      if (this.rng() < p) return this.catchBy(r);
-      if (dfn.a && this.rng() < 0.06 * this.def.ballSkills) return this.intercept(dfn.a);
+      if (this.rng() < p) {
+        this.how = tight < 1.3 ? 'contested_catch' : tight > 3.5 ? 'open_catch' : undefined;
+        return this.catchBy(r);
+      }
+      if (dfn.a && this.rng() < 0.06 * this.def.ballSkills) return this.intercept(dfn.a, 'picked');
       // Only a ball that hit him in the hands counts as a drop; a fingertip stretch is just incomplete
       const reachable = rec.d < 1.1 && (r.id !== this.target || r.adjust < 3);
-      return this.incomplete(dfn.a ? 'breakup' : reachable ? 'drop' : 'incomplete', dfn.a ? dfn.a.id : r.id);
+      if (dfn.a) return this.incomplete('breakup', dfn.a.id, 'broken_up');
+      return reachable ? this.incomplete('drop', r.id, 'dropped') : this.incomplete('incomplete', r.id, 'out_of_reach');
     }
-    return this.incomplete('incomplete');
+    return this.incomplete('incomplete', undefined, inBounds ? this.missedBy(L, thrownTo) : 'out_of_bounds');
+  }
+
+  /** Where a ball nobody touched went, relative to the man it was thrown to. */
+  private missedBy(L: Pt, to: Actor | null): PlayHow {
+    if (this.ball.plan!.short) return 'underthrown';
+    if (!to || len(L.x - to.x, L.y - to.y) > 12) return 'no_receiver';
+    const from = this.ball.plan!.from;
+    const u = this.unit(to.x - from.x, to.y - from.y);
+    const along = (L.x - to.x) * u.x + (L.y - to.y) * u.y;
+    const across = Math.abs((L.y - to.y) * u.x - (L.x - to.x) * u.y);
+    if (across > Math.abs(along)) return 'wide';
+    return along > 0 ? 'overthrown' : 'underthrown';
   }
 
   private catchBy(r: Actor) {
@@ -1373,7 +1435,9 @@ export class LivePlay {
     if (r.x >= 100) this.whistle('touchdown', r);
   }
 
-  private intercept(d: Actor) {
+  private intercept(d: Actor, how: PlayHow) {
+    this.how = how;
+    this.by = defenderPos(d);
     this.ball.mode = 'held';
     this.ball.holder = d.id;
     this.ball.plan = null;
@@ -1385,8 +1449,28 @@ export class LivePlay {
     this.actors.forEach((a) => (a.ballSpot = null));
   }
 
-  private incomplete(kind: 'incomplete' | 'drop' | 'breakup', actor?: ActorId) {
-    this.ball.mode = 'loose';
+  private incomplete(kind: 'incomplete' | 'drop' | 'breakup', actor: ActorId | undefined, how: PlayHow) {
+    const b = this.ball;
+    const plan = b.plan!;
+    this.how = how;
+    if (kind === 'breakup') this.by = defenderPos(this.actors.get(actor!)!);
+    // Untouched, it carries on along the same arc
+    b.mode = 'loose';
+    b.vx = (plan.to.x - plan.from.x) / plan.T;
+    b.vy = (plan.to.y - plan.from.y) / plan.T;
+    b.vz = plan.vz - GRAVITY * (this.time - b.releasedAt);
+    b.plan = null;
+    const toucher = kind !== 'incomplete' && actor ? this.actors.get(actor)! : null;
+    if (toucher && len(toucher.x - b.x, toucher.y - b.y) < 1.9) {
+      // Off somebody's hands: most of the speed is gone and it pops up or gets knocked down
+      b.tumbling = true;
+      const keep = kind === 'drop' ? 0.2 : 0.3;
+      const side = (this.rng() - 0.5) * (kind === 'drop' ? 3 : 8);
+      const u = this.unit(b.vx, b.vy);
+      b.vx = b.vx * keep - u.y * side;
+      b.vy = b.vy * keep + u.x * side;
+      b.vz = kind === 'drop' ? 1 + this.rng() * 1.5 : this.rng() < 0.5 ? 1.5 + this.rng() * 2.5 : -1 - this.rng() * 3;
+    }
     this.actors.forEach((a) => {
       a.ballSpot = null;
       // Laid out for it and missed: he stays down a beat
@@ -1451,9 +1535,11 @@ export class LivePlay {
         d.vx = (h.x - d.x) * 3;
         d.vy = (h.y - d.y) * 3;
         if (qbInPocket && h.x < this.los + 0.5) {
+          this.by = defenderPos(d);
           this.emit('sack', d.id, { x: h.x, y: h.y });
           this.whistle('sack', h);
         } else {
+          this.by = defenderPos(d);
           this.emit('tackle', d.id, { x: h.x, y: h.y });
           this.whistle('tackle', h);
         }
@@ -1509,6 +1595,8 @@ export class LivePlay {
       hitWhileThrowing: this.hitOnThrow || undefined,
       airYards,
       brokenTackles: this.brokenTackles,
+      how: this.how,
+      by: this.by,
     };
   }
 

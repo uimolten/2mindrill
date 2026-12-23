@@ -96,6 +96,10 @@ export const CommentaryRequestSchema = z.object({
     isInterception: z.boolean().optional(),
     outOfBounds: z.boolean().optional(),
     hitWhileThrowing: z.boolean().optional(),
+    how: z
+      .enum(['batted', 'tipped', 'broken_up', 'dropped', 'overthrown', 'underthrown', 'wide', 'out_of_bounds', 'out_of_reach', 'no_receiver', 'jumped', 'picked', 'contested_catch', 'open_catch'])
+      .optional(),
+    by: z.enum(['DE', 'DT', 'LB', 'CB', 'S']).optional(),
   }),
   before: SituationSchema,
   after: SituationSchema,
