@@ -65,6 +65,8 @@ export const LOOSE_BALL_RADIUS = 3.5;
 /** A target arriving late stretches out for it: his catch reach at the ball, yards. */
 const DIVE_REACH = 2.6;
 const DT = 1 / 60;
+/** How far short of a ball no receiver can reach a defender may end up and still chase it, yards. */
+const FREE_BALL_RADIUS = 5;
 /** A receiver arriving in stride can still get there this much after the ball does, seconds. */
 const CATCH_WINDOW = 0.25;
 /** Height of a ball lying on the turf. */
@@ -1128,6 +1130,8 @@ export class LivePlay {
       who.adjust = this.offLine(who, L);
       this.target = who.id;
     }
+    // A ball no receiver can get to is there for the taking: anyone close goes after it
+    const free = !who || this.reachMiss(who, L, arrive, reacts.get(who.id)!) > 1.9;
     this.actors.forEach((d) => {
       if (d.offense) return;
       const react = this.breakTime(d);
@@ -1136,7 +1140,7 @@ export class LivePlay {
       if (d.burnedBy && d.burnedBy === this.target) return;
       const miss = this.reachMiss(d, L, arrive, react);
       // Only a defender who can really get there rallies to the ball
-      if (miss >= 1.6) return;
+      if (miss >= (free ? FREE_BALL_RADIUS : 1.6)) return;
       // He reads the flight a little wrong: more so on long balls and for weaker cover men
       const err = (0.15 + (100 - d.r.cover) / 130) * Math.min(1.5, 0.4 + arrive * 0.45);
       d.ballSpot = { x: L.x + this.gauss() * err, y: L.y + this.gauss() * err };
@@ -1299,7 +1303,9 @@ export class LivePlay {
       const pTip = clamp(0.4 + (d.r.cover - 75) / 200 - Math.max(0, b.z - 2.2), 0.1, 0.6);
       if (this.rng() > pTip) return;
       this.setAction(d, 'catch');
-      if (this.rng() < 0.3 * Math.sqrt(this.def.ballSkills)) return this.intercept(d, 'jumped');
+      // Thrown right at a man who has seen it: he can catch that, not just get a hand on it
+      const atHim = this.time >= d.trackAt && len(d.x - b.x, d.y - b.y) < 0.5 && b.z < 2.3;
+      if (this.rng() < (atHim ? 0.5 : 0.3) * Math.sqrt(this.def.ballSkills)) return this.intercept(d, 'jumped');
       this.incomplete('breakup', d.id, d.x < this.los + 3 ? 'batted' : 'tipped');
     });
   }
@@ -1355,9 +1361,9 @@ export class LivePlay {
 
     // A defender in front of the receiver gets the first shot at it
     if (dfn.a && (!rec.a || dfn.d < rec.d - 0.6) && inBounds) {
-      // Alone under it, he picks off a good share of them; with the receiver there, fewer
+      // Alone under it, a throw right to him is his most of the time; with the receiver there, fewer
       const pInt = !rec.a
-        ? dfn.d < 1.4 ? clamp(0.28 * Math.sqrt(this.def.ballSkills) * (1.6 - dfn.d), 0.04, 0.45) : 0
+        ? clamp((0.68 + (dfn.a.r.cover - 80) / 200) * this.def.ballSkills ** 0.25 * clamp(1.5 - dfn.d * 0.85, 0.1, 1), 0.05, 0.85)
         : dfn.d < 1.1 ? clamp(0.15 * Math.sqrt(this.def.ballSkills) * (1.25 - dfn.d), 0.02, 0.22) : 0;
       if (this.rng() < pInt) return this.intercept(dfn.a, 'picked');
       if (!rec.a) return this.incomplete('breakup', dfn.a.id, 'broken_up');
@@ -1402,6 +1408,9 @@ export class LivePlay {
       if (dfn.a) return this.incomplete('breakup', dfn.a.id, 'broken_up');
       return reachable ? this.incomplete('drop', r.id, 'dropped') : this.incomplete('incomplete', r.id, 'out_of_reach');
     }
+    // Nobody got there: a defender who chased it and came up a step short lays out for it
+    const chaser = near(false, 3).a;
+    if (!rec.a && inBounds && chaser?.ballSpot) this.setAction(chaser, 'dive');
     return this.incomplete('incomplete', undefined, inBounds ? this.missedBy(L, thrownTo) : 'out_of_bounds');
   }
 
@@ -1474,7 +1483,7 @@ export class LivePlay {
     this.actors.forEach((a) => {
       a.ballSpot = null;
       // Laid out for it and missed: he stays down a beat
-      if (a.offense && a.action === 'dive' && a.actionAt === this.time) {
+      if (a.action === 'dive' && a.actionAt === this.time) {
         a.down = true;
         a.upAt = this.time + 0.9;
       }

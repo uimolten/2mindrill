@@ -101,11 +101,11 @@ describe('live play', () => {
     const catches = results.filter((o) => o.kind === 'catch');
     expect(catches.length).toBeGreaterThan(15);
     expect(mean(catches.map((o) => o.yards))).toBeLessThan(15);
-    const deep = seeds(60).map((s) => run('four_verts', s, throwToPrimary).o);
+    const deep = seeds(150).map((s) => run('four_verts', s, throwToPrimary).o);
     const deepCatches = deep.filter((o) => o.kind === 'catch');
-    expect(deepCatches.length).toBeGreaterThan(10);
+    expect(deepCatches.length / deep.length).toBeGreaterThan(0.15);
     expect(mean(deepCatches.map((o) => o.airYards ?? 0))).toBeGreaterThan(12);
-    expect(deep.filter((o) => o.kind === 'interception').length).toBeLessThan(12);
+    expect(deep.filter((o) => o.kind === 'interception').length / deep.length).toBeLessThan(0.15);
   });
 
   it('calls a throw into the stands incomplete and stops the clock', () => {
@@ -148,6 +148,35 @@ describe('live play', () => {
     const results = seeds(120).map((s) => run('quick_outs', s, (p) => (p.canThrow() && p.time > 1.2 ? { aim: { x: p.los + 17, y: 0 }, throw: true } : {})).o);
     const thrown = results.filter((o) => o.kind !== 'sack');
     expect(thrown.filter((o) => o.kind === 'catch').length).toBeLessThan(thrown.length * 0.15);
+  });
+
+  it('intercepts most balls thrown right to a defender with no receiver around', () => {
+    const count = { gift: 0, picked: 0 };
+    for (const id of ['slants', 'dagger', 'four_verts'] as PlayId[]) {
+      for (const who of ['s1', 's2', 'cb1'] as const) {
+        for (const s of seeds(35)) {
+          const p = new LivePlay({ draft: draft({ defense: SEATTLE }), play: playById(id), state: live(), seed: s });
+          p.snap();
+          let gift = false;
+          for (let f = 0; f < 900 && !p.outcome; f++) {
+            const d = p.actors.get(who)!;
+            const t = planThrow(p.qb, d, 85).T + 0.26;
+            p.step(1 / 60, p.canThrow() && p.time > 1.6 ? { aim: { x: d.x + d.vx * t, y: d.y + d.vy * t }, throw: true } : {});
+            const plan = p.ball.mode === 'air' ? p.ball.plan : null;
+            if (!plan) continue;
+            const nearest = (offense: boolean) =>
+              Math.min(...Array.from(p.actors.values()).filter((a) => a.offense === offense && !a.down && !a.engaged && a.id !== 'qb').map((a) => Math.hypot(a.x - plan.to.x, a.y - plan.to.y)));
+            gift = Math.abs(plan.to.y) < SIDELINE - 0.5 && nearest(false) < 0.8 && nearest(true) > 3.5;
+          }
+          if (!gift) continue;
+          count.gift++;
+          if (p.outcome!.kind === 'interception') count.picked++;
+        }
+      }
+    }
+    expect(count.gift).toBeGreaterThan(40);
+    expect(count.picked / count.gift).toBeGreaterThan(0.6);
+    expect(count.picked / count.gift).toBeLessThan(0.95);
   });
 
   it('throws a bullet flatter and sooner than a lob, but not as far', () => {
