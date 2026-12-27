@@ -179,6 +179,30 @@ describe('live play', () => {
     expect(count.picked / count.gift).toBeLessThan(0.95);
   });
 
+  it('lets a defender who beats the receiver to the ball come down with about half of them', () => {
+    let inHands = 0;
+    let picked = 0;
+    for (const id of ['slants', 'dagger', 'post_dig', 'comebacks'] as PlayId[]) {
+      for (const s of seeds(100)) {
+        const p = new LivePlay({ draft: draft({ defense: SEATTLE }), play: playById(id), state: live(), seed: s });
+        p.snap();
+        for (let f = 0; f < 900 && !p.outcome; f++) {
+          p.step(1 / 60, throwToPrimary(p));
+          const e = p.drainEvents().find((x) => x.type === 'interception' || x.type === 'breakup');
+          if (!e) continue;
+          const gap = (a: { x: number; y: number }) => Math.hypot(a.x - p.ball.px, a.y - p.ball.py);
+          const mine = gap(p.actors.get(e.actor!)!);
+          if (mine > 0.7 || (['wr1', 'wr2', 'te', 'rb'] as const).some((r) => gap(p.actors.get(r)!) < mine)) continue;
+          inHands++;
+          if (e.type === 'interception') picked++;
+        }
+      }
+    }
+    expect(inHands).toBeGreaterThan(40);
+    expect(picked / inHands).toBeGreaterThan(0.33);
+    expect(picked / inHands).toBeLessThan(0.75);
+  });
+
   it('throws a bullet flatter and sooner than a lob, but not as far', () => {
     const lob = planThrow({ x: 20, y: 0 }, { x: 40, y: 5 }, 85, 'lob');
     const bullet = planThrow({ x: 20, y: 0 }, { x: 40, y: 5 }, 85, 'bullet');

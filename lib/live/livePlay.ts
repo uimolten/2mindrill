@@ -1305,7 +1305,7 @@ export class LivePlay {
       this.setAction(d, 'catch');
       // Thrown right at a man who has seen it: he can catch that, not just get a hand on it
       const atHim = this.time >= d.trackAt && len(d.x - b.x, d.y - b.y) < 0.5 && b.z < 2.3;
-      if (this.rng() < (atHim ? 0.5 : 0.3) * Math.sqrt(this.def.ballSkills)) return this.intercept(d, 'jumped');
+      if (this.rng() < (atHim ? 0.65 : 0.4) * Math.sqrt(this.def.ballSkills)) return this.intercept(d, 'jumped');
       this.incomplete('breakup', d.id, d.x < this.los + 3 ? 'batted' : 'tipped');
     });
   }
@@ -1361,11 +1361,8 @@ export class LivePlay {
 
     // A defender in front of the receiver gets the first shot at it
     if (dfn.a && (!rec.a || dfn.d < rec.d - 0.6) && inBounds) {
-      // Alone under it, a throw right to him is his most of the time; with the receiver there, fewer
-      const pInt = !rec.a
-        ? clamp((0.68 + (dfn.a.r.cover - 80) / 200) * this.def.ballSkills ** 0.25 * clamp(1.5 - dfn.d * 0.85, 0.1, 1), 0.05, 0.85)
-        : dfn.d < 1.1 ? clamp(0.15 * Math.sqrt(this.def.ballSkills) * (1.25 - dfn.d), 0.02, 0.22) : 0;
-      if (this.rng() < pInt) return this.intercept(dfn.a, 'picked');
+      // Alone under it, a throw right to him is nearly always his; with the receiver a step behind, about half
+      if (this.rng() < this.pickChance(dfn.a, dfn.d, rec.a ? 0.5 : 0.8)) return this.intercept(dfn.a, 'picked');
       if (!rec.a) return this.incomplete('breakup', dfn.a.id, 'broken_up');
     }
     if (rec.a && inBounds) {
@@ -1402,7 +1399,9 @@ export class LivePlay {
         this.how = tight < 1.3 ? 'contested_catch' : tight > 3.5 ? 'open_catch' : undefined;
         return this.catchBy(r);
       }
-      if (dfn.a && this.rng() < 0.06 * this.def.ballSkills) return this.intercept(dfn.a, 'picked');
+      // The receiver didn't come up with it. If it's in the defender's hands too, he often does:
+      // more so when he's the one closer to it
+      if (dfn.a && this.rng() < this.pickChance(dfn.a, dfn.d, dfn.d < rec.d ? 0.58 : 0.13)) return this.intercept(dfn.a, 'picked');
       // Only a ball that hit him in the hands counts as a drop; a fingertip stretch is just incomplete
       const reachable = rec.d < 1.1 && (r.id !== this.target || r.adjust < 3);
       if (dfn.a) return this.incomplete('breakup', dfn.a.id, 'broken_up');
@@ -1412,6 +1411,16 @@ export class LivePlay {
     const chaser = near(false, 3).a;
     if (!rec.a && inBounds && chaser?.ballSpot) this.setAction(chaser, 'dive');
     return this.incomplete('incomplete', undefined, inBounds ? this.missedBy(L, thrownTo) : 'out_of_bounds');
+  }
+
+  /**
+   * Chance a defender `d` yards from the ball holds on to it. `base` is for one right at
+   * him; it falls off to a fingertip at arm's length, and better cover men and defenses
+   * that lived on interceptions do better.
+   */
+  private pickChance(a: Actor, d: number, base: number): number {
+    const reach = clamp(1.45 - d * 0.95, 0.05, 1);
+    return clamp(base * reach * (1 + (a.r.cover - 85) / 150) * this.def.ballSkills ** 0.3, 0, 0.92);
   }
 
   /** Where a ball nobody touched went, relative to the man it was thrown to. */
