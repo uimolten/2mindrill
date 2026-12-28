@@ -32,6 +32,15 @@ interface GameScreenProps {
   onResetGame: () => void;
   /** True while the matchup intro covers the field: no snaps or shortcuts yet. */
   paused?: boolean;
+  /** Daily drill: one try, saved as it goes, with its own result panel and no replays. */
+  daily?: DailyHooks;
+}
+
+export interface DailyHooks {
+  onSnap: (playId: string) => void;
+  onPicked: (playId: string) => void;
+  onResolved: (after: GameState) => void;
+  result: React.ReactNode;
 }
 
 /**
@@ -129,7 +138,7 @@ function Key({ children }: { children: React.ReactNode }) {
   return <kbd className="inline-grid min-w-6 place-items-center bg-chalk px-1.5 py-0.5 font-cond text-xs font-black text-stands-900">{children}</kbd>;
 }
 
-export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, onUpdateGameState, onRematch, onResetGame, paused = false }) => {
+export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, onUpdateGameState, onRematch, onResetGame, paused = false, daily }) => {
   const fieldRef = useRef<HTMLDivElement>(null);
   const [called, setCalled] = useState<Called | null>(null);
   const [snapped, setSnapped] = useState(false);
@@ -217,11 +226,16 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
     [canCall, gameState, draftState]
   );
 
+  // The latest hooks, without making every callback below depend on them
+  const dailyRef = useRef(daily);
+  dailyRef.current = daily;
+  const calledId = called?.id;
   const handleSnap = useCallback(() => {
+    if (calledId) dailyRef.current?.onSnap(calledId);
     setSnapped(true);
     cadence('hut', 1.1); // "Hut!"
     clearOc();
-  }, [clearOc]);
+  }, [clearOc, calledId]);
 
   const handleEvent = useCallback((e: LiveEvent) => {
     switch (e.type) {
@@ -253,17 +267,19 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
         crowd(1, 3);
         break;
       case 'interception':
+        if (calledId) dailyRef.current?.onPicked(calledId);
         thud(40, 0.8);
         gasp(0.7);
         break;
     }
-  }, []);
+  }, [calledId]);
 
   const handleOutcome = useCallback(
     async (outcome: PlayOutcome) => {
       if (!called || inFlight) return;
       const before = gameState;
       const { updatedState: after, lastPlay } = resolvePlay(before, draftState, outcome, mulberry32(called.seed + 1));
+      dailyRef.current?.onResolved(after);
 
       // Commentary: a quick main-thread estimate of the new win probability lets the booth react to big swings
       const wpBefore = wpFresh?.evaluation.current.wp;
@@ -531,7 +547,10 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
             draftState={draftState}
             onRematch={() => { resetLocal(); onRematch(); }}
             onNewDraft={() => { resetLocal(); onResetGame(); }}
-          />
+            once={Boolean(daily)}
+          >
+            {daily?.result}
+          </EndScreen>
         )}
       </AnimatePresence>
     </motion.div>

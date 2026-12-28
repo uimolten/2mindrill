@@ -9,6 +9,7 @@ import { PlayerCard } from '@/components/ui/PlayerCard';
 import { MuteButton } from '@/components/ui/MuteButton';
 import { HowItPlays } from '@/components/HowItPlays';
 import { thud, tick } from '@/lib/sound';
+import { loadDaily, todayKey } from '@/lib/dailyStore';
 import { Player } from '@/types/game';
 
 const FAN: Player[] = [
@@ -19,7 +20,7 @@ const FAN: Player[] = [
 
 const MENU = [
   { id: 'play', label: 'Play now', sub: 'Draft a squad and take the field', href: '/play' },
-  { id: 'daily', label: 'Daily drill', sub: 'Same five players and defense for everyone today', href: '/play?mode=daily' },
+  { id: 'daily', label: 'Daily drill', sub: 'Same lineup for everyone, one try a day', href: '/play?mode=daily' },
   { id: 'how', label: 'How it plays', sub: 'The math behind every snap', href: null },
 ] as const;
 
@@ -35,6 +36,12 @@ export default function TitleScreen() {
   const [active, setActive] = useState(0);
   const [showHow, setShowHow] = useState(false);
   const shake = useAnimationControls();
+  // Known only in the browser, so it's filled in after the first render
+  const [dailySub, setDailySub] = useState<string | null>(null);
+  useEffect(() => {
+    const d = loadDaily(todayKey());
+    if (d) setDailySub(d.game.gameStatus === 'IN_PROGRESS' ? 'Pick up today’s drive' : 'Played today. See how you did');
+  }, []);
 
   // Logo slam lands at ~1.25s: kick the screen
   useEffect(() => {
@@ -152,7 +159,7 @@ export default function TitleScreen() {
                   transition={{ type: 'spring', stiffness: 500, damping: 36 }}
                 />
                 <span className={`type-button text-2xl md:text-3xl ${isActive ? 'text-stands-900' : 'text-chalk'}`}>{item.label}</span>
-                <span className={`hidden font-cond text-sm font-semibold sm:inline ${isActive ? 'text-stands-900' : 'text-chalk-dim'}`}>{item.sub}</span>
+                <span className={`hidden font-cond text-sm font-semibold sm:inline ${isActive ? 'text-stands-900' : 'text-chalk-dim'}`}>{(item.id === 'daily' && dailySub) || item.sub}</span>
               </>
             );
             const cls = 'relative isolate flex items-center gap-4 bg-stands-900/70 px-5 py-2.5 text-left backdrop-blur-sm plate-sm';

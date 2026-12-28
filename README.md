@@ -2,7 +2,7 @@
 
 ![CI](https://github.com/uimolten/2mindrill/actions/workflows/ci.yml/badge.svg)
 
-Down 17–21, two minutes left, ball on your own 25. Draft five real player-seasons, then call plays against one of the great NFL defenses of the last 25 years and try to score before the clock runs out.
+Down 17–21, two minutes left, ball on your own 25. Draft five real player-seasons, then call plays against one of 20 great NFL defenses, from the 1969 Vikings to the 2019 Patriots, and try to score before the clock runs out.
 
 It plays like a football video game. You call one of nine plays, snap the ball and play quarterback: move in the pocket with W A S D, aim anywhere on the field with the mouse and click to throw, while the defense rushes, blitzes and covers in real time. It all happens in a three.js stadium with 22 players in the uniforms their teams wore that season. A statistical twin of every play drives your live win probability and an AI offensive coordinator you can ask for advice.
 
@@ -12,7 +12,7 @@ It plays like a football video game. You call one of nine plays, snap the ball a
 2. **Call it.** Nine plays (keys 1–9): inside zone and stretch runs, double slants and quick outs, dagger and comebacks, four verticals and post-dig, and a Hail Mary. Each card draws the routes and shows the odds and your win probability if you call it. You can change the call until the snap.
 3. **Play it.** Space or a click snaps the ball. W A S D moves the QB (or the ball carrier after a handoff or catch), the mouse aims a reticle with the throw's arc. A click throws a lob; hold the button for half a second (a ring closes on the reticle) and a bullet goes on its own to wherever the mouse is: faster and flatter, but it can't go as far. Yellow rings mark open receivers. Hold the ball too long and you're sacked. The playbook slides up over the field before each snap and gets out of the way once you've called a play.
 4. **Ask the OC** (press Q). An AI coordinator reads the situation, runs simulations, and recommends a call.
-5. **Daily drill.** `/play?mode=daily` seeds the draft and defense from the date, so everyone gets the same roster options that day.
+5. **Daily drill.** `/play?mode=daily` picks a lineup and defense from the date, the same for everyone. You get one try a day: the drive is saved as you go, so a refresh resumes it, and leaving mid-play counts as an incompletion. The result screen scores the drive and shows your percentile.
 
 ## The simulation
 
@@ -34,6 +34,8 @@ It plays like a football video game. You call one of nine plays, snap the ball a
 - Deep "desperation" throws and Hail Marys kept the QB's full completion rate.
 
 Completions now use yards per completion and Hail Mary odds shrink with distance (and with the QB's arm). On random real drafts the policy now wins about 7.6% from kickoff (7.1% before), but those wins come from the drive, and win probability falls as time runs out. A regression test (`never rewards running out the clock`) keeps it that way.
+
+**Daily percentile** (`lib/daily.ts`, `app/api/daily-result`). A touchdown scores 1,000 plus 5 per second left; anything else scores 10 per yard gained. With a Redis store connected, scores go into one sorted set per day under a random anonymous id, first score only, and you're ranked against everyone who played. Without a store, or until five others have played, you're ranked against 2,000 simulated drives with the same lineup, and the screen says so. To turn on the real ranking, add an Upstash Redis database to the Vercel project (Storage tab), which sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`. Scores are reported by the browser, so treat the board as friendly rather than cheat-proof.
 
 ## AI features (Gemini API)
 

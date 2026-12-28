@@ -112,7 +112,7 @@ export function simulateDrive(
   draft: DraftState,
   rng: Rng,
   firstCall?: CallId
-): { won: boolean; firstYards: number } {
+): { won: boolean; firstYards: number; end: GameState } {
   // Drop the history arrays: the engine copies them every play and rollouts don't need them
   let state: GameState = { ...start, playHistory: [], commentaryLog: [] };
   let firstYards = 0;
@@ -123,7 +123,7 @@ export function simulateDrive(
     if (i === 0) firstYards = lastPlay.yardsGained;
     state = { ...updatedState, playHistory: [] };
   }
-  return { won: state.gameStatus === 'WON', firstYards };
+  return { won: state.gameStatus === 'WON', firstYards, end: state };
 }
 
 /** Win probability from this state if the policy calls every remaining play. */

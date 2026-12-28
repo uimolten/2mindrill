@@ -182,7 +182,7 @@ export const DraftScreen: React.FC<DraftScreenProps> = ({ draftState, onUpdateDr
               {locked
                 ? lockedError
                   ? 'Couldn’t load today’s lineup. Check your connection and reload.'
-                  : 'Everyone plays today’s drill with the same five players against the same defense.'
+                  : 'Everyone gets the same five players against the same defense, and one try. Your drive counts from kickoff.'
                 : 'Open a pack for each position and keep one of three players.'}
             </p>
           </div>

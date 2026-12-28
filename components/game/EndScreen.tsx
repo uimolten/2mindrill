@@ -44,12 +44,14 @@ function DriveChart({ game }: { game: GameState }) {
 interface EndScreenProps {
   gameState: GameState;
   draftState: DraftState;
-  onRematch: () => void;
-  onNewDraft: () => void;
+  onRematch?: () => void;
+  onNewDraft?: () => void;
+  /** The daily drill can't be replayed. */
+  once?: boolean;
   children?: React.ReactNode;
 }
 
-export function EndScreen({ gameState, draftState, onRematch, onNewDraft, children }: EndScreenProps) {
+export function EndScreen({ gameState, draftState, onRematch, onNewDraft, once = false, children }: EndScreenProps) {
   const won = gameState.gameStatus === 'WON';
   const d = draftState.defense!;
   const grade = driveGrade(gameState);
@@ -152,12 +154,20 @@ export function EndScreen({ gameState, draftState, onRematch, onNewDraft, childr
         {children}
 
         <motion.div className="flex flex-wrap gap-3" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 1.1 }}>
-          <button onClick={onRematch} className="plate type-button bg-pylon px-8 py-4 text-2xl text-stands-900 hover:brightness-110" autoFocus>
-            Run it back
-          </button>
-          <button onClick={onNewDraft} className="plate type-button bg-stands-700 px-8 py-4 text-2xl text-chalk hover:bg-stands-600">
-            New draft
-          </button>
+          {once ? (
+            <Link href="/play" className="plate type-button bg-pylon px-8 py-4 text-2xl text-stands-900 hover:brightness-110">
+              Play a regular game
+            </Link>
+          ) : (
+            <>
+              <button onClick={onRematch} className="plate type-button bg-pylon px-8 py-4 text-2xl text-stands-900 hover:brightness-110" autoFocus>
+                Run it back
+              </button>
+              <button onClick={onNewDraft} className="plate type-button bg-stands-700 px-8 py-4 text-2xl text-chalk hover:bg-stands-600">
+                New draft
+              </button>
+            </>
+          )}
           <Link href="/" className="plate type-button grid place-items-center px-6 py-4 text-xl text-chalk-dim hover:text-chalk">
             Main menu
           </Link>
