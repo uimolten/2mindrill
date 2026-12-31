@@ -24,6 +24,8 @@ interface Field3DProps {
   controls: boolean;
   /** Bumped by the on-screen Snap button. */
   snapSignal: number;
+  /** A full-screen panel hides the field: stop drawing it. */
+  covered?: boolean;
   gameState: GameState;
   defense: Defense;
   draft: DraftState;
@@ -41,7 +43,7 @@ interface Field3DProps {
  * initial bundle.
  */
 export function Field3D(props: Field3DProps) {
-  const { los, lineToGain, live, seed, controls, snapSignal, gameState, defense, draft } = props;
+  const { los, lineToGain, live, seed, controls, snapSignal, covered = false, gameState, defense, draft } = props;
   const hostRef = useRef<HTMLDivElement>(null);
   const fadeRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<FieldScene | null>(null);
@@ -60,6 +62,7 @@ export function Field3D(props: Field3DProps) {
     let alive = true;
     let scene: FieldScene | null = null;
     let ro: ResizeObserver | null = null;
+    let io: IntersectionObserver | null = null;
     (async () => {
       const [{ FieldScene: Scene, webglAvailable }, { loadFonts }] = await Promise.all([import('@/lib/three/fieldScene'), import('@/lib/three/textures')]);
       if (!alive) return;
@@ -82,11 +85,14 @@ export function Field3D(props: Field3DProps) {
       setLiveScene(scene);
       ro = new ResizeObserver(() => scene?.resize());
       ro.observe(hostRef.current);
+      io = new IntersectionObserver((entries) => scene?.setOnScreen(entries[entries.length - 1].isIntersecting));
+      io.observe(hostRef.current);
       setMode('3d');
     })();
     return () => {
       alive = false;
       ro?.disconnect();
+      io?.disconnect();
       scene?.dispose();
       sceneRef.current = null;
       setLiveScene(null);
@@ -113,6 +119,10 @@ export function Field3D(props: Field3DProps) {
   useEffect(() => {
     if (mode === '3d') sceneRef.current?.setControls(controls);
   }, [controls, mode]);
+
+  useEffect(() => {
+    if (mode === '3d') sceneRef.current?.setCovered(covered);
+  }, [covered, mode]);
 
   useEffect(() => {
     if (snapSignal > 0 && mode === '3d') sceneRef.current?.snap();

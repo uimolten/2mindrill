@@ -405,6 +405,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
           seed={called?.seed ?? 0}
           controls={!paused && !inFlight && !isGameOver}
           snapSignal={snapSignal}
+          covered={showEnd}
           gameState={gameState}
           defense={draftState.defense!}
           draft={draftState}
@@ -423,7 +424,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
               exit={{ opacity: 0 }}
               className="pointer-events-none absolute bottom-12 right-3 z-10 flex max-w-[calc(100%-1.5rem)] justify-end md:bottom-auto md:right-6 md:top-5"
             >
-              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-x-4 gap-y-2 bg-stands-900/85 px-4 py-2 font-cond text-sm font-semibold text-chalk backdrop-blur">
+              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-x-4 gap-y-2 bg-stands-900/85 px-4 py-2 font-cond text-sm font-semibold text-chalk">
                 {!snapped ? (
                   <>
                     <span className="font-bold text-fd">{play.name}</span>
@@ -494,7 +495,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({ gameState, draftState, o
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 24 }}
               transition={{ duration: 0.22, ease: 'easeOut' }}
-              className="absolute inset-x-0 bottom-0 z-20 max-h-[58%] overflow-y-auto overscroll-contain bg-gradient-to-t from-stands-950 via-stands-950/95 to-stands-950/80 px-3 pb-4 pt-3 backdrop-blur-sm md:max-h-[52%] md:px-6"
+              className="absolute inset-x-0 bottom-0 z-20 max-h-[58%] overflow-y-auto overscroll-contain bg-gradient-to-t from-stands-950 via-stands-950/95 to-stands-950/80 px-3 pb-4 pt-3 md:max-h-[52%] md:px-6"
             >
               <div className="mx-auto max-w-7xl">
                 <div className="mb-3 flex items-baseline justify-between gap-3">

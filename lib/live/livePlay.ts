@@ -197,6 +197,17 @@ function cutBoost(vx: number, vy: number, dvx: number, dvy: number): number {
   return 1 + 0.8 * Math.max(0, against) + 0.4 * (1 - Math.abs(against));
 }
 
+/**
+ * Extra bite for the man the player is steering, so he answers the keys at once: most of it
+ * in the first steps and in cuts, gone by top speed. How fast he can run is unchanged, and
+ * it multiplies his own acceleration, so a shifty back still out-cuts a pocket passer.
+ */
+function userBoost(v: number, top: number): number {
+  return 1.35 + 0.95 * (1 - Math.min(1, v / top));
+}
+/** Letting go of the keys plants him instead of coasting to a stop. */
+const RELEASE_BRAKE = 1.7;
+
 export interface LivePlayOptions {
   draft: DraftState;
   play: PlayDef;
@@ -237,6 +248,8 @@ export class LivePlay {
   private readonly clock: number;
   private events: LiveEvent[] = [];
   private acc = 0;
+  /** The player has moved someone himself this play. */
+  private steered = false;
   private dropDone = false;
   private throwAt: number | null = null;
   private throwAim: Pt | null = null;
@@ -546,7 +559,9 @@ export class LivePlay {
       a.y += a.vy * DT;
       return;
     }
-    const user = this.controlled() === a && Boolean(input.move && len(input.move.x, input.move.y) > 0.1);
+    const mine = this.controlled() === a;
+    const user = mine && Boolean(input.move && len(input.move.x, input.move.y) > 0.1);
+    if (user) this.steered = true;
     let top = a.top * (a.carry ? (a.pos === 'RB' ? 0.97 : 0.92) : 1) * (this.time < a.slowUntil ? 0.6 : 1);
     if (a.action === 'backpedal' || a.action === 'pass_set') top *= 0.78;
     // Beaten deep: he can't run the man down while the ball is his to catch
@@ -560,7 +575,13 @@ export class LivePlay {
     let dvx = w.x - a.vx;
     let dvy = w.y - a.vy;
     const dv = len(dvx, dvy);
-    const maxDv = a.accel * (user ? 1.2 : 1) * cutBoost(a.vx, a.vy, dvx, dvy) * DT;
+    let bite = 1;
+    if (user) {
+      // Speed that's already going the right way is all that counts as being up to speed
+      const along = m > 0 ? Math.max(0, (a.vx * w.x + a.vy * w.y) / len(w.x, w.y)) : 0;
+      bite = userBoost(along, top);
+    } else if (mine && this.steered && m < 0.5) bite = RELEASE_BRAKE;
+    const maxDv = a.accel * bite * cutBoost(a.vx, a.vy, dvx, dvy) * DT;
     if (dv > maxDv) {
       dvx *= maxDv / dv;
       dvy *= maxDv / dv;

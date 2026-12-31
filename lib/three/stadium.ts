@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Defense } from '@/types/game';
 import { appFont } from './textures';
 import { uniformFor } from './uniforms';
@@ -169,13 +170,26 @@ function ribbonTexture(defense: Defense): THREE.CanvasTexture {
   return t;
 }
 
-/** A spectator: tapered torso with shoulders and a round head, one merged geometry for instancing. */
-function fanGeometry(): THREE.BufferGeometry {
+/**
+ * A spectator: tapered torso with shoulders and a round head, one merged geometry for
+ * instancing. `far` has under half the triangles, for stands where a fan is a few pixels tall.
+ */
+function fanGeometry(far: boolean): THREE.BufferGeometry {
+  const head = new THREE.IcosahedronGeometry(0.105, far ? 0 : 1);
+  // Low detail comes flat-shaded; light it as the ball it stands for
+  if (far) {
+    const p = head.getAttribute('position');
+    const n = new THREE.Vector3();
+    for (let i = 0; i < p.count; i++) {
+      n.fromBufferAttribute(p, i).normalize();
+      head.getAttribute('normal').setXYZ(i, n.x, n.y, n.z);
+    }
+  }
   const parts = [
-    new THREE.CylinderGeometry(0.19, 0.15, 0.5, 7, 1).translate(0, 0.3, 0),
-    new THREE.SphereGeometry(0.21, 7, 3, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.45, 0.7).translate(0, 0.54, 0),
-    new THREE.IcosahedronGeometry(0.105, 1).scale(1, 1.12, 1).translate(0, 0.72, 0.01),
-  ].map((g) => g.toNonIndexed());
+    new THREE.CylinderGeometry(0.19, 0.15, 0.5, far ? 6 : 7, 1, far).translate(0, 0.3, 0),
+    new THREE.SphereGeometry(0.21, far ? 6 : 7, far ? 2 : 3, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.45, 0.7).translate(0, 0.54, 0),
+    head.scale(1, 1.12, 1).translate(0, 0.72, 0.01),
+  ].map((g) => (g.index ? g.toNonIndexed() : g));
   const merged = new THREE.BufferGeometry();
   for (const name of ['position', 'normal']) {
     const arrays = parts.map((g) => g.getAttribute(name).array as Float32Array);
@@ -192,7 +206,8 @@ function fanGeometry(): THREE.BufferGeometry {
   const isHead = new Float32Array(counts.reduce((n, c) => n + c, 0));
   isHead.fill(1, counts[0] + counts[1]);
   merged.setAttribute('aHead', new THREE.BufferAttribute(isHead, 1));
-  return merged;
+  // Shared corners are then transformed once instead of once per triangle
+  return mergeVertices(merged);
 }
 
 /** Seat rows for the decks: team-colored seat backs with shadowed gaps, one row per texel row. */
@@ -270,12 +285,18 @@ function glareTexture(): THREE.CanvasTexture {
   return new THREE.CanvasTexture(c);
 }
 
+/** Yards of stand per block of crowd, and how far a block must be to use the simpler fan. */
+const CROWD_BLOCK = 19;
+const FAR_FANS = 60;
+
 export class Stadium {
   readonly group = new THREE.Group();
   private readonly los: THREE.Mesh;
   private readonly ltg: THREE.Mesh;
   private readonly crowdUniforms = { uTime: { value: 0 }, uExcite: { value: 0.15 } };
   private excite = 0.15;
+  private readonly crowd: { block: THREE.InstancedMesh; at: THREE.Sphere }[] = [];
+  private fans!: { near: THREE.BufferGeometry; far: THREE.BufferGeometry };
   private ribbon: THREE.CanvasTexture;
 
   constructor(defense: Defense, maxTexture: number, private readonly lite = false) {
@@ -312,6 +333,11 @@ export class Stadium {
     this.buildPylons();
     this.ribbon = ribbonTexture(defense);
     this.buildBowl(defense);
+    // Nothing here moves but the two lines: place it once instead of every frame
+    g.updateMatrixWorld(true);
+    g.traverse((o) => {
+      o.matrixAutoUpdate = o === this.los || o === this.ltg;
+    });
   }
 
   setLines(los: number, lineToGain: number | null) {
@@ -325,7 +351,8 @@ export class Stadium {
     this.excite = v;
   }
 
-  update(dt: number, time: number) {
+  update(dt: number, time: number, camera: THREE.Vector3) {
+    for (const { block, at } of this.crowd) block.geometry = at.distanceToPoint(camera) > FAR_FANS ? this.fans.far : this.fans.near;
     const u = this.crowdUniforms;
     u.uTime.value = time;
     u.uExcite.value += (this.excite - u.uExcite.value) * Math.min(1, dt * 2);
@@ -381,8 +408,8 @@ export class Stadium {
     const seatGap = this.lite ? 1 : 0.75;
     const rowDepth = 0.95;
     const rowRise = 0.62;
-    const fanGeo = fanGeometry();
-    const total = sections.reduce((n, s) => n + Math.floor(s.len / seatGap) * rows, 0);
+    const nearFan = fanGeometry(false);
+    const farFan = fanGeometry(true);
     const fanMat = new THREE.MeshStandardMaterial({ roughness: 0.85 });
     const uniforms = this.crowdUniforms;
     fanMat.onBeforeCompile = (shader) => {
@@ -394,8 +421,7 @@ export class Stadium {
           '#include <begin_vertex>',
           `#include <begin_vertex>
           vHead = aHead;
-          float id = float(gl_InstanceID);
-          float h = fract(sin(id * 12.9898) * 43758.5453);
+          float h = fract(sin(dot(instanceMatrix[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
           // Fans bounce and stand up as the crowd gets louder
           float bounce = max(0.0, sin(uTime * (6.0 + h * 4.0) + h * 30.0));
           transformed.y += bounce * uExcite * 0.35 * step(0.35, h) + uExcite * 0.25 * step(0.6, h);`,
@@ -404,12 +430,10 @@ export class Stadium {
         .replace('#include <common>', '#include <common>\nvarying float vHead;')
         .replace('#include <color_fragment>', '#include <color_fragment>\nif (vHead > 0.5) diffuseColor.rgb = vec3(0.45, 0.32, 0.24) * (0.6 + 0.4 * diffuseColor.r);');
     };
-    const crowd = new THREE.InstancedMesh(fanGeo, fanMat, total);
     const palette = [home.jersey, home.jersey, home.jersey, home.trim, '#F2F2F2', home.jersey, '#1d1d1d', home.trim, '#3a4a7a', '#8a1c1c'];
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const color = new THREE.Color();
-    let idx = 0;
     let seed = 11;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
 
@@ -498,6 +522,13 @@ export class Stadium {
 
       sec.updateMatrixWorld(true);
       const perRow = Math.floor(s.len / seatGap);
+      // Blocks of seats, so the ones behind the camera are skipped and the far ones use the simpler fan
+      const blockCount = Math.ceil(s.len / CROWD_BLOCK);
+      const blocks = Array.from({ length: blockCount }, () => {
+        const block = new THREE.InstancedMesh(nearFan, fanMat, Math.ceil(perRow / blockCount) * rows);
+        block.count = 0;
+        return block;
+      });
       for (let r = 0; r < rows; r++) {
         for (let k = 0; k < perRow; k++) {
           if (rnd() < 0.04) continue; // an empty seat here and there
@@ -506,22 +537,30 @@ export class Stadium {
           q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), s.rot + (rnd() - 0.5) * 0.3);
           const sc = 0.85 + rnd() * 0.3;
           m.compose(local, q, new THREE.Vector3(sc, sc, sc));
-          crowd.setMatrixAt(idx, m);
+          const block = blocks[Math.floor((k * blockCount) / perRow)];
+          block.setMatrixAt(block.count, m);
           color.set(rnd() < 0.08 ? '#3a3f55' : palette[Math.floor(rnd() * palette.length)]);
           color.multiplyScalar(0.75 + rnd() * 0.35);
-          crowd.setColorAt(idx, color);
-          idx++;
+          block.setColorAt(block.count, color);
+          block.count++;
         }
       }
+      for (const block of blocks) {
+        block.computeBoundingSphere();
+        const at = block.boundingSphere!;
+        // Room for fans jumping, which happens in the shader
+        at.radius += 1;
+        g.add(block);
+        this.crowd.push({ block, at });
+      }
     }
-    crowd.count = idx;
-    crowd.instanceMatrix.needsUpdate = true;
-    if (crowd.instanceColor) crowd.instanceColor.needsUpdate = true;
-    crowd.frustumCulled = false;
-    g.add(crowd);
+    this.fans = { near: nearFan, far: farFan };
   }
 
   dispose() {
+    this.crowd.forEach((c) => c.block.dispose());
+    this.fans.near.dispose();
+    this.fans.far.dispose();
     this.group.traverse((o) => {
       const mesh = o as THREE.Mesh;
       mesh.geometry?.dispose();

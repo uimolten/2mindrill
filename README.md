@@ -37,6 +37,10 @@ Completions now use yards per completion and Hail Mary odds shrink with distance
 
 **Daily percentile** (`lib/daily.ts`, `app/api/daily-result`). A touchdown scores 1,000 plus 5 per second left; anything else scores 10 per yard gained. With a Redis store connected, scores go into one sorted set per day under a random anonymous id, first score only, and you're ranked against everyone who played. Without a store, or until five others have played, you're ranked against 2,000 simulated drives with the same lineup, and the screen says so. To turn on the real ranking, add an Upstash Redis database to the Vercel project (Storage tab), which sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`. Scores are reported by the browser, so treat the board as friendly rather than cheat-proof.
 
+## Performance
+
+The field is built to run cool on a laptop. Frames are capped near 60 a second on 120 Hz and faster screens (`lib/three/pacing.ts`), drop to 30 while the playbook is open, and stop behind the end screen. The crowd is drawn in blocks, so stands off camera are skipped and distant fans use a simpler shape. The shadow map is drawn once a frame, ambient occlusion runs at half resolution, and tone mapping, bloom and grading share one pass (`lib/three/render.ts`). To lift the cap, add `?fx=+uncapped` to the URL.
+
 ## AI features (Gemini API)
 
 Both features are optional. Without `GEMINI_API_KEY` the game runs fully offline with a template commentator and a simulator-only coordinator.

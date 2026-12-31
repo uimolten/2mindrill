@@ -5,6 +5,8 @@ import type { Actor as SimActor, ActorId, LiveEvent, LivePlay } from '@/lib/live
 import { WINDUP } from '@/lib/live/livePlay';
 import { BULLET_HOLD, ballAt } from '@/lib/live/throw';
 import { RenderPipeline, stadiumEnvironment } from './render';
+import { keysToMove } from '../keyMove';
+import { shouldDraw } from './pacing';
 import type { Pt } from '@/lib/live/throw';
 import { PlayerLook, PlayerModel, Pose } from './player';
 import { ClipName, GltfPlayer, THROW_RELEASE, UpperClip, isOneShot, loadPlayerAsset } from './gltfPlayer';
@@ -128,6 +130,7 @@ export class FieldScene {
   private resetAt: number | null = null;
   private fade = 0;
   private fadeTarget = 0;
+  private fadeShown = '';
   private lastFocus = new THREE.Vector3();
 
   // Input
@@ -172,7 +175,13 @@ export class FieldScene {
     this.los = initial.los;
     this.lineToGain = initial.lineToGain;
     this.features = readFeatures();
-    const r = (this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }));
+    const r = (this.renderer = new THREE.WebGLRenderer({
+      // The pipeline multisamples the scene in its own target; the canvas only receives the finished image
+      antialias: false,
+      depth: false,
+      stencil: false,
+      powerPreference: 'high-performance',
+    }));
     const small = window.innerWidth < 768;
     const lit = this.features.lighting;
     // Fill-rate is most of the frame: 1.5x on desktop, 1.25x on phones (the HUD is HTML, always native)
@@ -529,15 +538,7 @@ export class FieldScene {
 
   /** WASD / arrows as a field direction: W is downfield, D toward the right sideline. */
   private moveInput(): Pt | null {
-    let x = 0;
-    let y = 0;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) x += 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) x -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) y += 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) y -= 1;
-    if (!x && !y) return this.stickInput();
-    const l = Math.hypot(x, y);
-    return { x: x / l, y: y / l };
+    return keysToMove(this.keys) ?? this.stickInput();
   }
 
   /** The on-screen stick through the camera: up on the screen is where the camera looks. */
@@ -701,15 +702,40 @@ export class FieldScene {
 
   // ------------------------------------------------------------------ frame
 
-  private loop = () => {
+  private lastDraw = 0;
+  private covered = false;
+  private onScreen = true;
+
+  /** Something opaque is over the whole field (the end screen): stop drawing until it's gone. */
+  setCovered(on: boolean) {
+    this.covered = on;
+  }
+
+  /** Whether any of the field is scrolled into view. A play in progress keeps going either way. */
+  setOnScreen(on: boolean) {
+    this.onScreen = on;
+  }
+
+  /** Between plays with nothing called and no cut under way. */
+  private get idle() {
+    return !this.live && this.resetAt === null && this.fade < 0.02;
+  }
+
+  private loop = (now: number = performance.now()) => {
     this.raf = requestAnimationFrame(this.loop);
+    const idle = this.idle;
+    if (this.covered || (idle && !this.onScreen)) return;
+    if (!shouldDraw(now, this.lastDraw, { idle, uncapped: this.features.uncapped })) return;
+    const gap = now - this.lastDraw;
+    this.lastDraw = now;
     // Capped so a stall doesn't jump the play, but high enough that a slow device keeps real time
     const dt = Math.min(0.1, this.clock.getDelta());
     const t0 = this.frameStats ? performance.now() : 0;
     if (this.frameStats) this.renderer.info.reset();
     this.time += dt;
     this.update(dt);
-    this.pipeline.render(dt * 1000);
+    // Frames held back on purpose, or resuming after a pause, say nothing about how fast the device is
+    this.pipeline.render(idle || gap > 250 ? undefined : dt * 1000);
     const fs = this.frameStats;
     if (fs) {
       fs.cpuMs = performance.now() - t0;
@@ -748,7 +774,8 @@ export class FieldScene {
       }
     }
     this.fade += (this.fadeTarget - this.fade) * damp(this.fadeTarget ? 14 : 7, dt);
-    if (this.fadeEl) this.fadeEl.style.opacity = this.fade.toFixed(3);
+    const shade = this.fade.toFixed(3);
+    if (this.fadeEl && shade !== this.fadeShown) this.fadeEl.style.opacity = this.fadeShown = shade;
 
     const live = this.resetAt === null || this.fade < 0.5 ? this.live : null;
     if (live) this.drive(live, dt);
@@ -773,8 +800,8 @@ export class FieldScene {
     this.updateRoutes();
     this.updateOverlays(dt);
     this.updateHud();
-    this.stadium.update(dt, this.time);
     this.aimCamera(dt, false);
+    this.stadium.update(dt, this.time, this.camera.position);
   }
 
   /** Feeds the player's input to the live play, steps it and reacts to what happened. */
@@ -937,7 +964,7 @@ export class FieldScene {
       if (a.role === 'DL' && sim.action === 'run' && live!.ball.mode === 'air' && live!.time - live!.ball.releasedAt < 0.2) pose = P.overlay(pose, P.RUSH_HANDS, 1);
     }
 
-    a.yaw = angleLerp(a.yaw, wantYaw, damp(pre ? 12 : 18, dt));
+    a.yaw = angleLerp(a.yaw, wantYaw, damp(pre ? 12 : live!.controlled()?.id === a.id ? 28 : 18, dt));
     if (a.gltf) {
       // A looping clip has to be wanted for a beat before it shows: the sim's action can flick
       // between run, idle and backpedal from one tick to the next, and every switch is a crossfade

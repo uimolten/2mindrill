@@ -48,7 +48,7 @@ export function Scorebug(p: ScorebugProps) {
   const clock = useTickingClock(p.clockFrom, p.clockTo, p.clockDuration);
   const danger = clock <= 30;
   return (
-    <div className="plate flex items-stretch overflow-hidden bg-stands-900/95 shadow-2xl backdrop-blur" role="status" aria-label="Scoreboard">
+    <div className="plate flex items-stretch overflow-hidden bg-stands-900/95 shadow-2xl" role="status" aria-label="Scoreboard">
       <div className="flex flex-col justify-center bg-stands-700 px-3 py-1.5 md:px-4">
         <span className="type-label text-[10px] text-chalk-dim">You</span>
         <Flip value={p.scoreYou} className="type-display text-3xl text-chalk md:text-4xl" />

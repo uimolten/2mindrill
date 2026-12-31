@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { M_TO_YD, PlayerLook } from './player';
+import { setPrepass } from './render';
 import { gltfJerseyTexture } from './textures';
 
 /**
@@ -41,6 +43,8 @@ export interface PlayerAsset {
   clips: Map<string, THREE.AnimationClip>;
   /** Ground covered per jog and run cycle in model meters, exported from the Blender rig. */
   strides: { jog: number; run: number };
+  /** Merged body for the shadow and depth passes, made with the first player. */
+  body?: THREE.BufferGeometry | null;
 }
 
 function readStrides(scene: THREE.Object3D) {
@@ -228,6 +232,47 @@ function mulberry(seed: number) {
   };
 }
 
+/** In the model's own space (meters), feet at the origin. */
+const POSE_BOUNDS = new THREE.Sphere(new THREE.Vector3(0, 1, 0), 3.5);
+/** The helmet shell is drawn from both sides, everything else from outside. */
+const BODY_MATERIALS = [new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })];
+
+/**
+ * Cloning gives every part of the player its own copy of the same skeleton, each with its
+ * matrices worked out and uploaded every frame. Puts them all on one.
+ */
+function shareSkeleton(model: THREE.Object3D): THREE.Skeleton | null {
+  let shared: THREE.Skeleton | null = null;
+  model.traverse((o) => {
+    const m = o as THREE.SkinnedMesh;
+    if (!m.isSkinnedMesh) return;
+    if (!shared) shared = m.skeleton;
+    else if (m.skeleton.bones.length === shared.bones.length && m.skeleton.bones.every((b, i) => b === shared!.bones[i])) m.skeleton = shared;
+  });
+  return shared;
+}
+
+/** The parts that cast shadows as one geometry in two groups; null if they don't fit together. */
+function mergeBody(parts: THREE.SkinnedMesh[]): THREE.BufferGeometry | null {
+  if (parts.some((p) => p.skeleton !== parts[0].skeleton || !p.matrix.equals(parts[0].matrix) || !p.bindMatrix.equals(parts[0].bindMatrix))) return null;
+  const solid = parts.filter((p) => p.castShadow);
+  const twoSided = (p: THREE.SkinnedMesh) => (p.material as THREE.Material).side === THREE.DoubleSide;
+  const sorted = [...solid.filter((p) => !twoSided(p)), ...solid.filter(twoSided)];
+  const slim = sorted.map((p) => {
+    const g = new THREE.BufferGeometry();
+    for (const name of ['position', 'normal', 'skinIndex', 'skinWeight']) g.setAttribute(name, p.geometry.getAttribute(name));
+    g.setIndex(p.geometry.index);
+    return g;
+  });
+  const merged = mergeGeometries(slim);
+  if (!merged) return null;
+  const count = (list: THREE.SkinnedMesh[]) => list.reduce((n, p) => n + (p.geometry.index?.count ?? p.geometry.getAttribute('position').count), 0);
+  const front = count(solid.filter((p) => !twoSided(p)));
+  merged.addGroup(0, front, 0);
+  merged.addGroup(front, count(solid) - front, 1);
+  return merged;
+}
+
 export class GltfPlayer {
   readonly root = new THREE.Group();
   readonly body = new THREE.Group();
@@ -239,6 +284,7 @@ export class GltfPlayer {
   private readonly mixer: THREE.AnimationMixer;
   private readonly actions = new Map<string, THREE.AnimationAction>();
   private readonly jersey: THREE.MeshPhysicalMaterial;
+  private readonly skeleton: THREE.Skeleton | null;
   private current: ClipName | null = null;
   /** The clip actually playing on the base layer: a gait's legs-only copy while an upper clip runs. */
   private base: string | null = null;
@@ -295,9 +341,12 @@ export class GltfPlayer {
       m.castShadow = name !== 'mask' && name !== 'tape';
       // Self-shadowing: the helmet shades the face, pads the arms
       m.receiveShadow = true;
-      // The bind-pose bounds don't cover a player lying on the turf
-      m.frustumCulled = false;
+      // Bounds with room for any pose: the bind pose's don't cover a player lying on the turf
+      m.boundingSphere = POSE_BOUNDS;
     });
+
+    this.skeleton = shareSkeleton(model);
+    this.addPrepassBody(model);
 
     // Ball sockets, placed in the bind pose relative to the chest and right wrist
     model.updateMatrixWorld(true);
@@ -305,6 +354,26 @@ export class GltfPlayer {
     this.attach(model, 'wrR', this.handSocket, new THREE.Vector3(0, -0.08, 0.05), new THREE.Euler());
     this.body.add(model);
     this.mixer = new THREE.AnimationMixer(model);
+  }
+
+  /**
+   * One merged copy of the body for the shadow and depth passes. Those don't need the
+   * materials, so the parts are drawn as two pieces there rather than one per material.
+   */
+  private addPrepassBody(model: THREE.Object3D) {
+    const parts: THREE.SkinnedMesh[] = [];
+    model.traverse((o) => {
+      if ((o as THREE.SkinnedMesh).isSkinnedMesh) parts.push(o as THREE.SkinnedMesh);
+    });
+    const body = (this.asset.body ??= mergeBody(parts));
+    if (!body || !this.skeleton) return;
+    const proxy = new THREE.SkinnedMesh(body, BODY_MATERIALS);
+    proxy.castShadow = true;
+    proxy.boundingSphere = POSE_BOUNDS;
+    parts[0].parent!.add(proxy);
+    proxy.bind(this.skeleton, parts[0].bindMatrix);
+    setPrepass(proxy, 'only');
+    parts.forEach((p) => setPrepass(p, 'skip'));
   }
 
   /** Puts `socket` under a bone at an offset given in model axes from the bone's rest position. */
@@ -401,6 +470,7 @@ export class GltfPlayer {
   dispose() {
     this.mixer.stopAllAction();
     this.mixer.uncacheRoot(this.mixer.getRoot());
+    this.skeleton?.dispose();
     this.jersey.map?.dispose();
     this.jersey.dispose();
   }
